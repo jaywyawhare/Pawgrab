@@ -27,7 +27,7 @@ jobs:
       - name: Dump OpenAPI schema
         run: python -m pawgrab.openapi > sdk/openapi.json
       - name: Fail if committed schema is stale
-        run: git diff --exit-code sdk/openapi.json || (echo "sdk/openapi.json is out of date — run sdk/generate.sh" && exit 1)
+        run: git diff --exit-code sdk/openapi.json || (echo "sdk/openapi.json is out of date, run sdk/generate.sh" && exit 1)
       - uses: actions/upload-artifact@v4
         with:
           name: openapi
@@ -45,12 +45,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e .
+      - run: pip install -e . ./sdk/python
       - name: Boot the API
         run: |
           nohup pawgrab serve --host 127.0.0.1 --port 8000 &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/health && break || sleep 1; done
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/status && break || sleep 1; done
       - name: Smoke the Python SDK
-        run: python -c "import pawgrab; print('python sdk import ok')"
-      # Other language SDKs run their own `scrape example.com` + `crawl` poll here
-      # once openapi-generator output is committed under sdk/<lang>/generated.
+        run: |
+          python - <<'PY'
+          from pawgrab_sdk import PawgrabClient
+
+          page = PawgrabClient("http://127.0.0.1:8000").scrape_sync("https://example.com")
+          assert page.markdown, page
+          PY
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "20"
+      - name: Type-check the TypeScript SDK
+        working-directory: sdk/typescript
+        run: |
+          npm install --no-package-lock
+          npx tsc --noEmit

@@ -48,6 +48,22 @@ jobs:
         PAWGRAB_REDIS_URL: redis://localhost:6379/0
       run: pytest tests/ -v --tb=short
 
+  integrations:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v5
+      with:
+        node-version: '22'
+
+    - name: Test the Zapier integration
+      working-directory: integrations/zapier
+      run: |
+        npm install --no-package-lock --omit=dev
+        npm test
+
   build-website:
     runs-on: ubuntu-latest
     steps:
