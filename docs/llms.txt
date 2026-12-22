@@ -1,33 +1,36 @@
 # Pawgrab
 
-> Web scraping API. Returns clean Markdown, HTML, text, or structured JSON from any URL. Self-hostable, stealth-first: TLS fingerprint impersonation, coherent browser fingerprints, human-like input, proxy escalation, and challenge solving built in.
+> Web scraping API. Returns clean Markdown, HTML, text, or structured JSON from any URL. Self-hosted, with TLS fingerprint impersonation, coherent browser fingerprints, human-like input, proxy escalation and challenge solving.
 
 ## Docs
 
 - [Quickstart](quickstart.md): Install, configure, and first scrape
 - [API reference](api.md): All endpoints with request/response schemas
 - [Scraping](scraping.md): Formats, selectors, actions, JS rendering
-- [Crawling](crawling.md): Async BFS crawling, jobs, pagination
+- [Crawling](crawling.md): Async crawling, jobs, pagination
 - [Extraction](extraction.md): CSS/XPath/regex/LLM structured extraction
 - [Configuration](configuration.md): Every environment variable
 - [Deployment](deployment.md): Docker Compose (API + worker + Redis)
-- [CLI](cli.md): pawgrab scrape / extract / serve
+- [CLI](cli.md): pawgrab scrape / agent / serve / mcp / init / doctor
+- [Firecrawl compatibility](firecrawl-compat.md): Use the official Firecrawl SDKs with Pawgrab
 - [Architecture](architecture.md): Engine internals
 
 ## Endpoints
 
 - POST /scrape: Scrape one URL; formats markdown/html/text/json/csv/xml; options for actions, screenshots, sessions, LLM summary/question/highlights
-- POST /scrape/live + /scrape/{id}/interact: Keep a page alive and drive it with code actions or an AI prompt; /scrape/{id}/live.png is the live view
+- POST /scrape/live + /scrape/{id}/interact: Keep a page open and drive it with code actions or an AI prompt; /scrape/{id}/live.png is the live view
 - POST /parse: Convert raw HTML through the same extraction pipeline without fetching
 - POST /crawl: Async site crawl (202 + job polling at GET /crawl/{job_id})
-- POST /agent: Agentic multi-step extraction; prompt + optional seed urls + JSON schema + effort (low/medium/high)
+- POST /agent: Multi-step extraction; prompt + optional seed urls + JSON schema + effort (low/medium/high)
 - POST /search: Web search + parallel scraping of results; include_domains/exclude_domains scoping; prefer_index to answer from cache
 - POST /map: Discover URLs of a site; search ranks them by relevance
 - POST /index/search: Search the content index of already-scraped pages (no live fetch)
-- POST /batch: Batch scrape job
-- GET /health: Component health (ok/degraded/unhealthy)
+- POST /batch/scrape: Batch scrape job for up to 100 URLs (poll GET /batch/{job_id})
+- POST /batch/extract: Batch structured extraction with an LLM, CSS, XPath or regex
+- /v2/scrape, /v2/crawl, /v2/batch/scrape, /v2/map, /v2/search: Firecrawl v2 compatible routes
+- GET /health: Component health (ok/degraded; unhealthy is a 503)
 
 ## Optional
 
-- [Python SDK](https://github.com/jaywyawhare/Pawgrab/tree/master/sdk/python): pip install pawgrab-sdk
-- [TypeScript SDK](https://github.com/jaywyawhare/Pawgrab/tree/master/sdk/typescript): npm install pawgrab-sdk
+- [Python SDK](https://github.com/jaywyawhare/Pawgrab/tree/master/sdk/python): install from the repository
+- [TypeScript SDK](https://github.com/jaywyawhare/Pawgrab/tree/master/sdk/typescript): build from the repository

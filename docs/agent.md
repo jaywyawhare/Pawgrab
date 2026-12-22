@@ -1,8 +1,7 @@
 # Agent
 
-`POST /agent` runs a bounded research agent that navigates pages to satisfy a
-natural-language goal and (optionally) a JSON schema. It supersedes the old
-single-shot `/extract`.
+`POST /agent` runs an agent that searches and opens pages until it satisfies a plain-language
+goal and, optionally, a JSON schema. It replaces the removed `/extract` endpoint.
 
 ## Request
 
@@ -11,15 +10,19 @@ single-shot `/extract`.
 | `prompt` | string | required | The goal, e.g. "find the pricing tiers and monthly cost" |
 | `urls` | array | `[]` | Seed URLs; if empty the agent searches the web to find them |
 | `schema` | object | null | JSON schema the final `data` must satisfy |
-| `effort` | enum | `medium` | `low` (3 steps) · `medium` (8) · `high` (20) |
+| `effort` | enum | `medium`, or `PAWGRAB_AGENT_DEFAULT_EFFORT` | `low` (3 steps) · `medium` (8) · `high` (20) |
 | `max_steps` | int | null | Overrides the effort budget |
 | `allowed_domains` | array | `[]` | If set, the agent may only navigate to these domains |
+| `timeout` | int | `30000` | Timeout per page in milliseconds |
 
 ## How it works
 
-Each step the model picks one tool — `search`, `fetch`, or `finish` — and the loop
-executes it, accumulating page content until the goal is met or the budget runs out.
-Every fetched page is also written through to the [content index](index-search.md).
+At each step the model picks one tool: `search`, `fetch` or `finish`. This repeats until the
+goal is met or the budget runs out. Every fetched page is also saved in the [content index](index-search.md).
+
+The whole run also has a time limit: `timeout` for each allowed step plus one, at least
+`PAWGRAB_MAX_TIMEOUT` and at most `PAWGRAB_WORKER_JOB_TIMEOUT`. When it runs out, the agent
+answers from the pages it has already read.
 
 ## Response
 

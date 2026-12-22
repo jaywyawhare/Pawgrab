@@ -38,16 +38,19 @@ All endpoints use `PawgrabError` exceptions with machine-readable `ErrorCode` va
 }
 ```
 
-Request IDs are assigned by `RequestIDMiddleware` and propagated to error responses, logs, and the `X-Request-ID` response header for end-to-end correlation.
+Request IDs are assigned by `RequestIDMiddleware` and propagated to error responses, logs, and the `X-Request-ID` response header.
 
 ## Middleware Stack
 
 Middleware executes from outermost to innermost on request, and innermost to outermost on response:
 
-1. **RequestIDMiddleware** (outermost) — assigns `request_id`, measures response time, logs `request_completed` events, sets `X-Request-ID`, `X-API-Version`, `X-Response-Time` headers
-2. **APIKeyMiddleware** — validates `Authorization: Bearer <key>` when `PAWGRAB_API_KEY` is set
-3. **APIRateLimitMiddleware** — per-client rate limiting (by API key or IP), returns 429 with `Retry-After` header, sets `X-RateLimit-Limit` and `X-RateLimit-Remaining` headers
-4. **IdempotencyMiddleware** (innermost) — caches responses for `POST /crawl` and `POST /batch/scrape` when `Idempotency-Key` header is present (24h TTL in Redis)
+1. **CORS** - only when `PAWGRAB_CORS_ALLOW_ORIGINS` is set
+2. **GZip** - compresses larger responses
+3. **RequestIDMiddleware** - assigns the request ID, logs each request, turns unexpected errors into a `500` in the standard shape, and sets `X-Request-ID`, `X-API-Version` and `X-Response-Time`
+4. **APIRateLimitMiddleware** - counts requests per client before the key is checked, so guessing keys is limited too
+5. **APIKeyMiddleware** - checks `Authorization: Bearer <key>` when `PAWGRAB_API_KEY` is set
+6. **BodySizeLimitMiddleware** - refuses bodies above `PAWGRAB_MAX_REQUEST_BODY_BYTES` with `413`, including chunked ones
+7. **IdempotencyMiddleware** (innermost) - stores responses in Redis for 24 hours when a crawl or batch request has an `Idempotency-Key`
 
 ## Crawl
 
@@ -55,17 +58,17 @@ API creates a job in Redis and enqueues to ARQ. The worker:
 
 1. Picks seed URL, initializes strategy (BFS/DFS/BestFirst)
 2. Fetches page via the scrape pipeline
-3. Extracts links, filters through `FilterChain` (domain, path, content type, dedup)
+3. Extracts links, filters through `FilterChain` (domain, path, content type) and skips pages already seen
 4. Adds new URLs to strategy queue
 5. Checkpoints to Redis every 10 pages (crash recovery)
 6. Publishes SSE events via Redis pub/sub
 7. Fires webhook on completion
 
-Max 5 concurrent jobs, 600s timeout each.
+One worker runs 5 jobs at a time by default, each for at most 600 seconds.
 
 ### SSE Streaming
 
-The SSE endpoint (`GET /crawl/{job_id}/stream`) uses Redis pub/sub with a polling loop instead of blocking `listen()`. When no real events arrive for 15 seconds, a heartbeat comment (`: heartbeat\n\n`) is emitted. This keeps connections alive through reverse proxies (nginx default timeout: 60s, CloudFront: 30s).
+The SSE endpoint (`GET /crawl/{job_id}/stream`) uses Redis pub/sub with a polling loop instead of blocking `listen()`. After 15 seconds without an event it sends a heartbeat comment (`: heartbeat\n\n`), because reverse proxies close idle connections (nginx after 60s, CloudFront after 30s).
 
 ### Job Pagination
 
@@ -73,15 +76,17 @@ The SSE endpoint (`GET /crawl/{job_id}/stream`) uses Redis pub/sub with a pollin
 
 ## Search
 
-The `/search` endpoint scrapes search results in parallel using `asyncio.gather` with a `Semaphore(5)` to limit concurrency. This is significantly faster than sequential scraping - a 5-result search takes ~1x single scrape time instead of ~5x.
+The `/search` endpoint scrapes search results in parallel using `asyncio.gather` with a `Semaphore(5)` to limit concurrency.
 
-## Extract
+## Agent and batch extraction
 
-LLM path: fetch -> clean -> markdown -> chunk (if large) -> OpenAI -> merge chunk results.
+`/agent` lets a language model choose between searching, fetching a page and finishing, until it has an answer or its step or token budget is used up.
 
-Non-LLM: fetch -> parse -> CSS/XPath/Regex extractor.
+`/batch/extract` runs in the worker. For each URL it either sends the page as Markdown to the language model, or applies CSS selectors, XPath or a regular expression to the HTML.
 
-Chunking strategies: fixed-length (sentence boundaries), sliding window (overlapping), semantic (paragraph/heading boundaries).
+## Firecrawl routes
+
+`api/firecrawl_compat.py` translates `/v2` requests into the same functions the native routes use, and the results back into Firecrawl's format. Authentication, rate limits, idempotency and URL checks are shared. See [Firecrawl compatibility](firecrawl-compat.md).
 
 ## Proxy Pool
 
@@ -91,16 +96,15 @@ Configured via env vars or the `/proxy` API at runtime. Rotation policies: round
 
 - **fastapi, uvicorn** - HTTP server
 - **pydantic-settings** - config
-- **curl_cffi** - TLS impersonation
+- **curl_cffi** - TLS impersonation and all outgoing HTTP, including web search
 - **patchright, playwright-stealth** - browser rendering
-- **readability-lxml** - content extraction
-- **beautifulsoup4, lxml** - HTML parsing
-- **openai** - LLM calls
+- **readability-lxml, beautifulsoup4, lxml** - parsing and content extraction
+- **openai** - OpenAI-compatible language models
 - **arq, redis** - job queue
+- **croniter** - schedules
 - **protego** - robots.txt
-- **aiolimiter** - rate limiting (per-domain and API-level)
+- **aiolimiter** - per-site rate limiting
 - **typer** - CLI
-- **structlog** - structured logging
-- **duckduckgo-search** - web search
+- **structlog** - logging
 - **pymupdf** - PDF text
-- **orjson** - fast JSON serialization
+- **orjson** - JSON

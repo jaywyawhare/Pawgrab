@@ -1,6 +1,6 @@
 # Scraping Guide
 
-The `/scrape` endpoint is Pawgrab's core — extract clean content from any URL.
+`POST /scrape` returns the content of one URL.
 
 ## Basic Scraping
 
@@ -10,7 +10,7 @@ curl -X POST http://localhost:8000/scrape \
   -d '{"url": "https://example.com"}'
 ```
 
-By default, returns Markdown content with metadata.
+By default it returns Markdown and metadata.
 
 ## Output Formats
 
@@ -23,15 +23,13 @@ Request any combination of 6 formats:
 }
 ```
 
-Only requested formats are populated in the response — others are `null`.
+Only requested formats are populated in the response; the others are `null`.
 
 ## JavaScript Rendering
 
-Pawgrab uses a smart escalation strategy:
-
-1. **Auto mode** (default) — Starts with fast `curl_cffi`, auto-detects if JS is needed
-2. **Force browser** — Set `"wait_for_js": true`
-3. **Skip browser** — Set `"wait_for_js": false`
+- **Automatic** (default): starts with `curl_cffi` and uses the browser when the page needs JavaScript
+- **Force browser**: set `"wait_for_js": true`
+- **Skip browser**: set `"wait_for_js": false`
 
 ```json
 {
@@ -98,12 +96,12 @@ Automate interactions before extraction:
   "url": "https://example.com/login",
   "wait_for_js": true,
   "actions": [
-    {"type": "WAIT_FOR", "selector": "#login-form"},
-    {"type": "TYPE", "selector": "#email", "text": "user@example.com"},
-    {"type": "TYPE", "selector": "#password", "text": "password"},
-    {"type": "CLICK", "selector": "#submit-btn"},
-    {"type": "WAIT", "amount": 2000},
-    {"type": "SCREENSHOT"}
+    {"type": "wait_for", "selector": "#login-form"},
+    {"type": "type", "selector": "#email", "text": "user@example.com"},
+    {"type": "type", "selector": "#password", "text": "password"},
+    {"type": "click", "selector": "#submit-btn"},
+    {"type": "wait", "amount": 2000},
+    {"type": "screenshot"}
   ]
 }
 ```
@@ -112,13 +110,19 @@ Automate interactions before extraction:
 
 | Type | Parameters | Description |
 |------|-----------|-------------|
-| `CLICK` | `selector` | Click an element |
-| `TYPE` | `selector`, `text` | Type text into an input |
-| `SCROLL` | `direction`, `amount` | Scroll up/down by pixels |
-| `WAIT` | `amount` | Wait for milliseconds |
-| `WAIT_FOR` | `selector` | Wait for element to appear |
-| `SCREENSHOT` | — | Take a mid-action screenshot |
-| `EXECUTE_JS` | `text` | Execute JavaScript code |
+| `click` | `selector` | Click an element |
+| `type` | `selector`, `text` | Type text into an input |
+| `press_key` | `text` | Press a key such as `Enter` |
+| `select` | `selector`, `text` | Choose an option by value |
+| `check`, `uncheck` | `selector` | Set a checkbox |
+| `focus`, `hover` | `selector` | Focus or hover over an element |
+| `fill_form` | `form_data` | Fill several fields: selector to value |
+| `submit_form` | `selector` | Submit a form |
+| `scroll` | `direction`, `amount` | Scroll up/down by pixels |
+| `wait` | `amount` | Wait for milliseconds |
+| `wait_for` | `selector` | Wait for element to appear |
+| `screenshot` | none | Take a mid-action screenshot |
+| `execute_js` | `text` | Execute JavaScript code |
 
 ## Change Tracking
 
@@ -132,7 +136,7 @@ Monitor content changes over time:
 }
 ```
 
-The response will include a `diff` field showing what changed since the last scrape.
+The `diff` field of the response shows what changed since the last scrape.
 
 ## Custom Headers & Cookies
 
@@ -146,13 +150,13 @@ The response will include a `diff` field showing what changed since the last scr
 
 ## Anti-Bot Evasion
 
-Pawgrab automatically handles anti-bot challenges:
+1. **TLS Fingerprinting**: curl_cffi impersonates real browser TLS signatures (Safari, Chrome, Edge)
+2. **Challenge Detection**: Detects Cloudflare, reCAPTCHA, hCaptcha, Turnstile, AWS WAF, Akamai, Imperva, DataDome, PerimeterX, Sucuri
+3. **Automatic Retry**: On challenge, retries with different browser family
+4. **Stealth Browser**: Patchright with spoofed WebGL, canvas, audio, navigator, plugins, and WebRTC
+5. **Proxy Rotation**: Route through rotating proxies to avoid IP bans
 
-1. **TLS Fingerprinting** — curl_cffi impersonates real browser TLS signatures (Safari, Chrome, Edge)
-2. **Challenge Detection** — Detects Cloudflare, reCAPTCHA, hCaptcha, Turnstile, AWS WAF, Akamai, Imperva, DataDome, PerimeterX, Sucuri
-3. **Automatic Retry** — On challenge, retries with different browser family
-4. **Stealth Browser** — Patchright with spoofed WebGL, canvas, audio, navigator, plugins, and WebRTC
-5. **Proxy Rotation** — Route through rotating proxies to avoid IP bans
+See [Anti-bot evasion](anti-bot.md).
 
 ## Response Format
 
@@ -160,7 +164,7 @@ Pawgrab automatically handles anti-bot challenges:
 {
   "success": true,
   "url": "https://example.com",
-  "warning": null,
+  "warnings": [],
   "metadata": {
     "title": "Example",
     "description": "An example page",

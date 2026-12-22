@@ -2,22 +2,22 @@
 
 ## Docker Compose (Recommended)
 
-The easiest way to deploy Pawgrab in production:
-
 ```bash
 git clone https://github.com/jaywyawhare/Pawgrab.git
 cd Pawgrab
 cp .env.example .env
-# Edit .env with your settings
+# Edit .env and set PAWGRAB_API_KEY; the API does not start without it
 docker compose up -d
 ```
+
+Compose sets `PAWGRAB_REDIS_URL` itself. To run without a key on a private network, set `PAWGRAB_ALLOW_UNAUTHENTICATED=true`.
 
 This starts three services:
 
 ### API Server
 - **Port:** 8000
 - **Memory limit:** 2GB
-- **Health check:** Built-in
+- **Health check:** Built-in (`/status`)
 - **Auto-restart:** `unless-stopped`
 
 ### ARQ Worker
@@ -29,52 +29,9 @@ This starts three services:
 ### Redis
 - **Purpose:** Job queue, idempotency cache, crawl checkpoints
 - **Memory limit:** 256MB
-- **Eviction policy:** LRU (allkeys-lru)
+- **When full:** drops expiring data only (`volatile-lru`), never schedules or the queue
+- **Not reachable from outside** the Compose network
 - **Health check:** Built-in
-
-## Docker Compose File
-
-```yaml
-services:
-  api:
-    build: .
-    ports:
-      - "8000:8000"
-    env_file: .env
-    depends_on:
-      redis:
-        condition: service_healthy
-    deploy:
-      resources:
-        limits:
-          memory: 2G
-    restart: unless-stopped
-
-  worker:
-    build: .
-    command: python -m pawgrab.queue.worker
-    env_file: .env
-    depends_on:
-      redis:
-        condition: service_healthy
-    deploy:
-      resources:
-        limits:
-          memory: 2G
-    restart: unless-stopped
-
-  redis:
-    image: redis:7-alpine
-    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-    restart: unless-stopped
-```
 
 ## Manual Deployment
 
@@ -91,16 +48,16 @@ pip install pawgrab
 patchright install chromium
 
 # Start Redis
-docker run -d -p 6379:6379 redis:7-alpine
+docker run -d -p 127.0.0.1:6379:6379 redis:7-alpine
 
-# Configure
-cp .env.example .env
+# Create a .env file, then set PAWGRAB_API_KEY in it
+pawgrab init
 
 # Start API server
 pawgrab serve --host 0.0.0.0 --port 8000
 
 # Start worker (in another terminal)
-python -m pawgrab.queue.worker
+arq pawgrab.queue.worker.WorkerSettings
 ```
 
 ## Reverse Proxy (nginx)
@@ -115,6 +72,8 @@ upstream pawgrab {
 server {
     listen 80;
     server_name scraper.example.com;
+    client_max_body_size 25m;
+    proxy_read_timeout 180s;
 
     location / {
         proxy_pass http://pawgrab;
@@ -124,10 +83,22 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
+    # Job watchers of the Firecrawl-compatible API use WebSockets
+    location /v2/ {
+        proxy_pass http://pawgrab;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
     # SSE streaming support
     location ~ ^/crawl/.*/stream$ {
         proxy_pass http://pawgrab;
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header Connection '';
         proxy_http_version 1.1;
         chunked_transfer_encoding off;
@@ -138,35 +109,23 @@ server {
 }
 ```
 
-## Environment Variables
-
-Key production settings:
+## Settings to check in production
 
 ```bash
-# Security
+# Required for a public server
 PAWGRAB_API_KEY=your-secret-api-key
 
-# Redis
-PAWGRAB_REDIS_URL=redis://redis:6379/0
+# Address of the reverse proxy, so that clients get separate rate limits
+PAWGRAB_TRUSTED_PROXY_IPS=127.0.0.1
 
-# Browser pool
+# More pages rendered at once, using more memory
 PAWGRAB_BROWSER_POOL_SIZE=5
-PAWGRAB_STEALTH_MODE=true
 
-# Rate limits
-PAWGRAB_RATE_LIMIT_RPM=60
-PAWGRAB_API_RATE_LIMIT_RPM=600
-
-# Crawl limits
-PAWGRAB_MAX_CRAWL_PAGES=500
-PAWGRAB_WORKER_MAX_JOBS=5
-
-# Concurrency
-PAWGRAB_MAX_CONCURRENCY=10
-PAWGRAB_MEMORY_THRESHOLD_PERCENT=85.0
+# Signs webhook requests
+PAWGRAB_WEBHOOK_SECRET=another-secret
 ```
 
-See the full [Configuration](configuration.md) reference for all 80+ options.
+See [Configuration](configuration.md) for every option.
 
 ## Health Monitoring
 
@@ -179,7 +138,7 @@ curl http://localhost:8000/health
 ```json
 {
   "status": "ok",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "checks": {
     "api": "ok",
     "redis": "ok",
@@ -189,19 +148,34 @@ curl http://localhost:8000/health
 }
 ```
 
-Status levels:
-- **ok** — All checks pass
-- **degraded** — Non-critical failure (e.g., browser pool down)
-- **unhealthy** — Critical failure (e.g., Redis down)
+| Status | HTTP | Meaning |
+|---|---|---|
+| `ok` | 200 | All checks pass |
+| `degraded` | 200 | Scraping works, but something is missing, such as the browser |
+| `unhealthy` | 503 | The Redis in `PAWGRAB_REDIS_URL` cannot be reached, so crawls, batches and schedules fail |
+
+Redis is optional. Without `PAWGRAB_REDIS_URL`, plain scrapes work and a missing Redis only makes the status `degraded`.
+The `.env` file made by `pawgrab init` may set it; remove the line if you do not run Redis.
+
+Use `/health` to alert or to choose where a load balancer sends traffic. To decide whether to restart a container, use `/status`,
+as the Compose file does: it answers 200 whenever the API runs. Neither needs the API key.
+
+## Dashboard
+
+Open `/dashboard` in a browser. The page itself needs no key and holds no data. If the server has a key, enter it under
+**Settings**; it is kept until you close the tab.
 
 ## Scaling
 
 ### Horizontal Scaling
-- Run multiple API instances behind a load balancer
+- Run multiple API instances behind a load balancer. Rate limits, usage numbers and [live sessions](interact.md) belong to one process, so send a client's live-session requests to the same instance
 - Run multiple workers for higher crawl throughput
 - All instances share the same Redis for job coordination
 
 ### Vertical Scaling
 - Increase `PAWGRAB_BROWSER_POOL_SIZE` for more concurrent browser sessions
-- Increase `PAWGRAB_MAX_CONCURRENCY` for more parallel requests
-- Adjust `PAWGRAB_MEMORY_THRESHOLD_PERCENT` to control memory-adaptive scaling
+- Increase `PAWGRAB_WORKER_MAX_JOBS` for more jobs per worker
+
+## Saving results to disk
+
+With `PAWGRAB_STORAGE_BACKEND=filesystem`, mount the same volume at `PAWGRAB_STORAGE_PATH` in both the `api` and `worker` containers, writable by the container user. Files are never deleted automatically.

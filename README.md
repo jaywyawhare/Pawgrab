@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/pawgrab-banner-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/brand/pawgrab-banner-light.svg">
-    <img alt="Pawgrab — Web scraping API. Returns clean Markdown, HTML, text, or structured JSON from any URL." src="assets/brand/pawgrab-banner-light.svg" width="100%">
+    <img alt="Pawgrab: Web scraping API. Returns clean Markdown, HTML, text, or structured JSON from any URL." src="assets/brand/pawgrab-banner-light.svg" width="100%">
   </picture>
 </p>
 
@@ -24,37 +24,38 @@
 
 **Scraping**
 - Single URL scraping with multiple output formats
-- Async site crawling (BFS, depth/page limits, Redis job queue)
-- Agentic extraction (`/agent`) — a bounded, multi-step agent that navigates and searches to satisfy a prompt + JSON schema, with `effort` budgets
-- Live interactive sessions (`/scrape/{id}/interact`) — keep a page alive and drive it with code actions or an AI prompt, with a live view
-- Content index — write-through cache of scraped pages, searchable and ranked without a live fetch (`/index/search`)
-- Relevance-ranked site map — `/map` ranks discovered URLs against a `search` query
+- Async site crawling (breadth-first, depth-first or best-first, with depth and page limits)
+- Agent (`/agent`): searches and opens pages until it satisfies a prompt and JSON schema, within an `effort` budget
+- Live sessions (`/scrape/{id}/interact`): keep a page open and drive it with code actions or an AI prompt, with a live view
+- Content index (`/index/search`): search already-scraped pages, ranked, without a live fetch
+- Site map (`/map`): lists a site's URLs, ranked against an optional `search` query
 
 **Browser**
-- Auto JS detection - curl_cffi first, Patchright fallback for JS-heavy pages
-- Anti-bot evasion - TLS fingerprint impersonation, stealth browser profiles ([reproducible benchmark](docs/anti-bot.md))
+- Automatic JS detection: curl_cffi first, Patchright fallback for JS-heavy pages
+- Anti-bot evasion: TLS fingerprint impersonation, stealth browser profiles ([reproducible benchmark](docs/anti-bot.md))
 - Proxy rotation with health checking
 
 **Production**
 - Per-domain and API-level rate limiting
 - Robots.txt compliance
 - Unified error responses with machine-readable error codes
-- SSE heartbeats for reliable streaming through reverse proxies
+- SSE heartbeats that keep streams open through reverse proxies
 - Idempotency keys for safe retries on crawl/batch endpoints
 - Request ID correlation and response timing headers
 - Docker Compose deployment (API + worker + Redis)
 
 **AI / agents**
-- MCP server (`pawgrab mcp`) exposing scrape, crawl, agent, search, map, index, and parse as tools — see [docs/mcp.md](docs/mcp.md)
-- One-command setup (`pawgrab init`) that scaffolds `.env` and prints an MCP client config
+- MCP server (`pawgrab mcp`) exposing scrape, crawl, agent, search, map, index, and parse as tools ([docs/mcp.md](docs/mcp.md))
+- `pawgrab init` creates `.env` and prints an MCP client config
 - Skills catalog ([skills/](skills/)) and n8n/Zapier integrations ([integrations/](integrations/))
-- 9 SDKs generated from one OpenAPI schema ([sdk/](sdk/))
+- Python and TypeScript SDKs, plus an OpenAPI schema for other languages ([sdk/](sdk/))
+- Firecrawl v2-compatible routes: use the official Firecrawl SDKs by changing the API URL ([docs/firecrawl-compat.md](docs/firecrawl-compat.md))
 
 ## Benchmarks
 
 End-to-end scraping, median of 5 runs, [books.toscrape.com](https://books.toscrape.com/), lower is better.
 
-> Pawgrab extracts **article-quality content** via Readability while raw BS4/lxml return ALL page text (nav, footer, ads, etc). Pawgrab also adds TLS fingerprint impersonation + anti-bot evasion.
+> Pawgrab extracts the main content via Readability, while raw BS4/lxml return all page text (nav, footer, ads). Pawgrab also applies TLS fingerprint impersonation and anti-bot evasion.
 
 <p align="center">
   <img src="assets/bench.svg" alt="Benchmark" width="700">
@@ -67,8 +68,8 @@ Main-content extraction (word-F1 against hand-written ground truth), reproducibl
 | benchmark | pawgrab | trafilatura | readability | goose3 |
 |---|---:|---:|---:|---:|
 | local dataset (6 cases) | **1.000** | 0.996 | 0.993 | 0.983 |
-| WCXB dev (1,476 pages, 7 page types) | **0.832** | 0.777 | — | — |
-| WCXB held-out test (505 pages) | **0.860** | — | — | — |
+| WCXB dev (1,476 pages, 7 page types) | **0.832** | 0.777 | - | - |
+| WCXB held-out test (505 pages) | **0.860** | - | - | - |
 
 WCXB per-type (dev split): article 0.932 · documentation 0.915 · service 0.796 · listing 0.703 · collection 0.622 · forum 0.656 · product 0.596.
 
@@ -83,26 +84,30 @@ patchright install chromium
 
 ```bash
 # Start Redis (needed for /crawl)
-docker run -d -p 6379:6379 redis:7-alpine
+docker run -d -p 127.0.0.1:6379:6379 redis:7-alpine
 
-# Configure
-cp .env.example .env
-# Set PAWGRAB_OPENAI_API_KEY if you need /extract
+# Create a .env file, then set PAWGRAB_API_KEY in it
+# (and PAWGRAB_OPENAI_API_KEY if you need /agent)
+pawgrab init
 
 # Run
 pawgrab serve
+
+# In a second terminal: the worker for /crawl and /batch
+arq pawgrab.queue.worker.WorkerSettings
 ```
 
 Or with Docker:
 
 ```bash
 cp .env.example .env
+# Set PAWGRAB_API_KEY in .env; the API does not start without it
 docker compose up
 ```
 
 ## API
 
-All endpoints are at the API root (`/scrape`, `/agent`, …).
+All endpoints are at the API root (`/scrape`, `/agent`, ...). When `PAWGRAB_API_KEY` is set, send it as `Authorization: Bearer <key>`. See the [API reference](docs/api.md) for every endpoint and option.
 
 ### POST /scrape
 
@@ -115,7 +120,7 @@ curl -X POST http://localhost:8000/scrape \
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `url` | string | required | URL to scrape |
-| `formats` | array | `["markdown"]` | `markdown`, `html`, `text`, `json` |
+| `formats` | array | `["markdown"]` | `markdown`, `html`, `text`, `json`, `csv`, `xml` |
 | `wait_for_js` | bool/null | `null` | Force JS (`true`), skip (`false`), auto (`null`) |
 | `timeout` | int | `30000` | Timeout in ms |
 
@@ -133,7 +138,7 @@ Supports `Idempotency-Key` header for safe retries.
 
 ### POST /agent
 
-Agentic, multi-step extraction (replaces `/extract`). Requires an LLM provider
+Multi-step extraction from a prompt (replaces `/extract`). Requires an LLM provider
 (`PAWGRAB_OPENAI_API_KEY` or another). See [docs/agent.md](docs/agent.md).
 
 ```bash
@@ -144,12 +149,12 @@ curl -X POST http://localhost:8000/agent \
 
 ### POST /scrape/live + /scrape/{id}/interact
 
-Keep a page alive and drive it with code actions or an AI prompt; `live_view_url`
+Keep a page open and drive it with code actions or an AI prompt; `live_view_url`
 returns a live screenshot. See [docs/interact.md](docs/interact.md).
 
 ### POST /index/search
 
-Search the content index of already-scraped pages — ranked, no live fetch. See
+Search already-scraped pages, ranked, without a live fetch. See
 [docs/index-search.md](docs/index-search.md).
 
 ```bash
@@ -180,7 +185,7 @@ curl -X POST http://localhost:8000/search \
 
 ### GET /health
 
-Returns `ok`, `degraded`, or `unhealthy` with per-component checks.
+Returns `ok`, `degraded`, or `unhealthy` (HTTP 503) with per-component checks.
 
 ```bash
 curl http://localhost:8000/health
@@ -220,14 +225,14 @@ Every response includes:
 pawgrab scrape https://example.com
 pawgrab scrape https://example.com --format text
 pawgrab agent "Extract the main heading" --url https://example.com
-pawgrab init --browser          # scaffold .env + print MCP config
+pawgrab init --browser          # create .env, install Chromium, print MCP config
 pawgrab openapi -o sdk/openapi.json
 pawgrab serve --port 8000 --reload
 ```
 
 ## Configuration
 
-All settings via env vars with `PAWGRAB_` prefix. See [.env.example](.env.example) for the full list.
+All settings are environment variables with the `PAWGRAB_` prefix, or lines in a `.env` file. See [docs/configuration.md](docs/configuration.md) for the full list.
 
 Key settings:
 

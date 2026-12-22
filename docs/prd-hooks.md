@@ -1,4 +1,4 @@
-# PRD — Pawgrab Hooks (working title)
+# PRD: Pawgrab Hooks (working title)
 
 _Status: Draft · Owner: @jaywyawhare · Updated 2026-10-11_
 
@@ -52,10 +52,10 @@ also quotable by AI answer engines (AEO/GEO), and schedule it to the right platf
 | Capability | Existing Pawgrab module | Use in this product |
 | --- | --- | --- |
 | Fetch + anti-bot + proxy rotation | `engine/fetcher.py`, `engine/antibot.py`, `engine/proxy_pool.py` | Reach source platforms reliably |
-| Reddit ingestion | `engine/reddit.py`, `api/reddit.py` | Primary Reddit harvester |
+| Reddit ingestion | `engine/reddit.py`, `api/reader.py` | Primary Reddit harvester |
 | Search / discovery | `api/search.py`, `engine/search_provider.py` | Find candidate posts by keyword |
 | Crawl + pagination | `api/crawl.py`, `engine/pagination.py` | Walk feeds / profiles / search pages |
-| AI extraction | `pawgrab/ai/*`, `api/extract.py` | Structured extraction of post fields |
+| AI extraction | `pawgrab/ai/*`, `api/agent.py`, `api/batch.py` | Structured extraction of post fields |
 | Hooks primitive | `engine/hooks.py` | Hook-line detection/segmentation |
 | Analytics | `engine/analytics.py` | Engagement normalization/scoring |
 | Scheduler | `engine/scheduler.py`, `api/schedule.py`, `models/schedule.py` | Scheduled harvesting **and** post publishing |
@@ -69,12 +69,12 @@ publisher adapters, and a web app/calendar UI (the repo already has a `dashboard
 
 ### 6.1 Hook harvesting
 - Input: niche keywords, hashtags, subreddits, profiles, or a seed URL.
-- Output: normalized post records — author, text, hook line, timestamp, metrics (likes,
+- Output: normalized post records: author, text, hook line, timestamp, metrics (likes,
   comments, reposts, views where available), permalink.
 - Sources, by access tier:
-  - **Reddit** — official API preferred; Pawgrab `reddit` engine as fallback. (Lowest friction.)
-  - **X** — official API tier where budget allows; otherwise scrape within ToS/legal review.
-  - **LinkedIn** — hardest; start with public post URLs/search, flag ToS risk (see Risks).
+  - **Reddit**: official API preferred; Pawgrab `reddit` engine as fallback. (Lowest friction.)
+  - **X**: official API tier where budget allows; otherwise scrape within ToS/legal review.
+  - **LinkedIn**: hardest; start with public post URLs/search, flag ToS risk (see Risks).
 - Refresh: scheduled harvest jobs per saved query (reuse scheduler + queue).
 
 ### 6.2 Hook extraction & scoring
@@ -87,9 +87,8 @@ publisher adapters, and a web app/calendar UI (the repo already has a `dashboard
   outperform question hooks by X% in r/SaaS this week").
 
 ### 6.3 AEO/GEO post optimization
-- Rewrite/generate the post so it is answer-first and quotable (see repo AEO notes in
-  `~/dev/personal/aeo/`): direct claim up top, a concrete number + source, scannable
-  structure, clear entity identity.
+- Rewrite/generate the post so it is answer-first and quotable: direct claim up top, a
+  concrete number + source, scannable structure, clear entity identity.
 - Platform-tuned length/format (X thread vs LinkedIn vs Reddit).
 - Optional: emit a companion long-form/blog version with schema + llms.txt-friendly
   structure for the user's own site, so social + AI-search reinforce each other.
@@ -113,12 +112,12 @@ publisher adapters, and a web app/calendar UI (the repo already has a `dashboard
 
 ## 8. Data model (first pass)
 
-- `Source` — platform, query definition, schedule.
-- `Post` — raw harvested post (author, text, metrics, permalink, fetched_at).
-- `Hook` — hook_text, pattern_tags[], parent Post, engagement_score, platform, niche.
-- `Draft` — body, platform, hook_id, variants[], aeo_score, status.
-- `ScheduledPost` — draft_id, platform account, run_at, state (reuse `models/schedule.py`).
-- `Account` — connected platform credentials/tokens (encrypted).
+- `Source`: platform, query definition, schedule.
+- `Post`: raw harvested post (author, text, metrics, permalink, fetched_at).
+- `Hook`: hook_text, pattern_tags[], parent Post, engagement_score, platform, niche.
+- `Draft`: body, platform, hook_id, variants[], aeo_score, status.
+- `ScheduledPost`: draft_id, platform account, run_at, state (reuse `models/schedule.py`).
+- `Account`: connected platform credentials/tokens (encrypted).
 
 ## 9. Architecture
 
@@ -165,19 +164,16 @@ Source adapters (reddit/x/linkedin)  ──►  harvest jobs (arq+Redis)
 
 | Phase | Deliverable |
 | --- | --- |
-| M0 — spike | Reddit harvest → hook extraction → scored library (one niche), via existing modules |
-| M1 — MVP | Saved queries + scheduled harvest, hook library UI, composer with AEO/GEO optimize, manual export |
-| M2 — scheduling | Calendar + scheduler-driven publish/export; Reddit + X (API) sources |
-| M3 — LinkedIn + publish | LinkedIn source (post-legal-review), publisher adapters, accounts |
-| M4 — learning loop | Own-account metrics feedback, A/B hooks, best-time model |
+| M0: spike | Reddit harvest → hook extraction → scored library (one niche), via existing modules |
+| M1: MVP | Saved queries + scheduled harvest, hook library UI, composer with AEO/GEO optimize, manual export |
+| M2: scheduling | Calendar + scheduler-driven publish/export; Reddit + X (API) sources |
+| M3: LinkedIn + publish | LinkedIn source (post-legal-review), publisher adapters, accounts |
+| M4: learning loop | Own-account metrics feedback, A/B hooks, best-time model |
 
 ## 13. Open questions
 
-- Which platform is the wedge for v1 — Reddit (lowest friction) or LinkedIn (highest demand)?
-- Official APIs vs scraping per platform — what's the legal/budget line we will and won't cross?
+- Which platform is the wedge for v1: Reddit (lowest friction) or LinkedIn (highest demand)?
+- Official APIs vs scraping per platform: what's the legal/budget line we will and won't cross?
 - Pricing model: per-seat SaaS, usage-based (harvest/generate credits), or BYO-API-key?
-- Where does the UI live — extend `dashboard/`, or a separate web app consuming the API?
+- Where does the UI live: extend `dashboard/`, or a separate web app consuming the API?
 - Hook scoring: start heuristic, or train on harvested data from day one?
-```
-
-> Related: AEO/GEO method and the $0 playbook live in `~/dev/personal/aeo/` — reuse that for the optimization step.

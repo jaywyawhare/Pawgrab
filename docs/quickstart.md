@@ -1,7 +1,5 @@
 # Quick Start
 
-Get up and running with Pawgrab in under 5 minutes.
-
 ## Installation
 
 ```bash
@@ -11,8 +9,6 @@ patchright install chromium
 
 ## Option 1: CLI
 
-The fastest way to try Pawgrab:
-
 ```bash
 # Scrape a URL
 pawgrab scrape https://example.com
@@ -20,8 +16,8 @@ pawgrab scrape https://example.com
 # Scrape with JavaScript rendering
 pawgrab scrape https://example.com --js
 
-# Extract structured data with LLM
-pawgrab extract https://example.com --prompt "Extract the main heading"
+# Extract structured data with a language model (needs PAWGRAB_OPENAI_API_KEY)
+pawgrab agent "Extract the main heading" --url https://example.com
 
 # Start the API server
 pawgrab serve
@@ -29,13 +25,14 @@ pawgrab serve
 
 ## Option 2: Docker Compose
 
-For production deployment with Redis (needed for crawl/batch jobs):
+Includes the Redis and worker that crawls and batches need:
 
 ```bash
 # Clone and configure
 git clone https://github.com/jaywyawhare/Pawgrab.git
 cd Pawgrab
 cp .env.example .env
+# Edit .env and set PAWGRAB_API_KEY; the API does not start without it
 
 # Start everything
 docker compose up
@@ -54,18 +51,21 @@ pip install pawgrab
 patchright install chromium
 
 # Start Redis (needed for /crawl and /batch)
-docker run -d -p 6379:6379 redis:7-alpine
+docker run -d -p 127.0.0.1:6379:6379 redis:7-alpine
 
-# Configure
-cp .env.example .env
+# Create a .env file, then set PAWGRAB_API_KEY in it
+pawgrab init
 
 # Start the server
 pawgrab serve
+
+# In a second terminal, start the worker for crawls and batches
+arq pawgrab.queue.worker.WorkerSettings
 ```
 
 ## Your First Scrape
 
-Once the server is running, make your first API call:
+With the server running, send a request. If you set `PAWGRAB_API_KEY`, add `-H "Authorization: Bearer <key>"` to every request.
 
 ```bash
 curl -X POST http://localhost:8000/scrape \
@@ -102,32 +102,32 @@ curl -X POST http://localhost:8000/crawl \
     "formats": ["markdown"]
   }'
 
-# Response: {"job_id": "crawl_abc123", "status": "running", ...}
+# Response: {"job_id": "a1b2c3d4e5f6", "status": "queued", ...}
 
 # Poll for results
-curl http://localhost:8000/crawl/crawl_abc123
+curl http://localhost:8000/crawl/a1b2c3d4e5f6
 ```
 
 ## Your First Extraction
 
-Extract structured data using AI:
+Extract structured data with a language model:
 
 ```bash
-curl -X POST http://localhost:8000/extract \
+curl -X POST http://localhost:8000/agent \
   -H 'Content-Type: application/json' \
   -d '{
-    "url": "https://example.com/products",
     "prompt": "Extract all products with name, price, and description",
-    "strategy": "llm"
+    "urls": ["https://example.com/products"]
   }'
 ```
 
-> **Note:** LLM extraction requires `PAWGRAB_OPENAI_API_KEY` to be set in your `.env` file.
+> **Note:** This needs a language model, for example `PAWGRAB_OPENAI_API_KEY` in your `.env` file.
 
-## What's Next?
+## Next Steps
 
-- [Scraping Guide](scraping.md) — Deep dive into scraping options
-- [Crawling Guide](crawling.md) — Async crawling strategies
-- [Extraction Guide](extraction.md) — LLM and non-LLM extraction
-- [API Reference](api.md) — Complete endpoint documentation
-- [Configuration](configuration.md) — All 80+ environment variables
+- [Scraping Guide](scraping.md): Formats, filters, captures and page actions
+- [Crawling Guide](crawling.md): Strategies, polling, webhooks and recovery
+- [Extraction Guide](extraction.md): Structured data with or without a language model
+- [API Reference](api.md): Every endpoint
+- [Configuration](configuration.md): Every environment variable
+- [Firecrawl compatibility](firecrawl-compat.md): Use the official Firecrawl SDKs with Pawgrab

@@ -1,12 +1,7 @@
 # MCP Server
 
-Pawgrab ships a [Model Context Protocol](https://modelcontextprotocol.io) server
-so AI agents and MCP-capable clients can use Pawgrab's scraping capabilities as
-tools.
-
-The MCP server is a thin layer over a **running Pawgrab API** — it forwards each
-tool call to the HTTP API over the network. Start an API first, then run the MCP
-server pointing at it.
+The [Model Context Protocol](https://modelcontextprotocol.io) server lets AI clients use
+Pawgrab as tools. It forwards each tool call to a running Pawgrab API, so start the API first.
 
 ## Install
 
@@ -32,7 +27,7 @@ pawgrab mcp --api-url https://pawgrab.internal
 ```
 
 If the API requires authentication (`PAWGRAB_API_KEY` is set), the MCP server
-sends it as a `Bearer` token automatically.
+needs the same key in its own environment and sends it as a `Bearer` token.
 
 ## Client configuration
 
@@ -59,12 +54,12 @@ Register Pawgrab with an MCP client (example shape):
 |------|-------------|--------------|
 | `scrape` | Scrape a URL to markdown/html/text/json | `POST /scrape` |
 | `parse` | Clean raw HTML without fetching | `POST /parse` |
-| `extract` | Structured extraction (LLM/CSS/XPath/regex, with `adaptive`) | `POST /extract` |
+| `agent` | Reach a plain-language goal across pages, with an optional JSON schema | `POST /agent` |
+| `index_search` | Search pages that were already scraped | `POST /index/search` |
 | `search` | Web search + scrape each result | `POST /search` |
 | `map_site` | Discover URLs via sitemap or shallow crawl | `POST /map` |
 | `crawl` | Start an async crawl job (returns a job id) | `POST /crawl` |
-| `crawl_status` | Poll a crawl job's status and results | `GET /crawl/{job_id}` |
+| `crawl_status` | Poll a crawl job, with `page` and `limit` for its results | `GET /crawl/{job_id}` |
 
 Each tool returns the API's JSON envelope. Transport and HTTP errors are mapped to
-a structured `{"error": ..., "code": ...}` object so the agent always receives a
-usable result.
+`{"error": ..., "code": ...}`.

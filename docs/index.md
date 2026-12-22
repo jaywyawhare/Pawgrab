@@ -37,7 +37,7 @@ hide:
 
     ---
 
-    Structured data extraction via OpenAI, CSS selectors, XPath, or regex
+    Structured data via a language model, CSS selectors, XPath, or regex
 
 -   **Smart JS Detection**
 
@@ -51,7 +51,7 @@ hide:
 
     TLS fingerprint impersonation and stealth browser profiles
 
--   **Production Ready**
+-   **Operations**
 
     ---
 
@@ -74,10 +74,10 @@ patchright install chromium
 
     ```bash
     # Start Redis (needed for /crawl)
-    docker run -d -p 6379:6379 redis:7-alpine
+    docker run -d -p 127.0.0.1:6379:6379 redis:7-alpine
 
-    # Configure
-    cp .env.example .env
+    # Create a .env file
+    pawgrab init
 
     # Run
     pawgrab serve
@@ -86,7 +86,7 @@ patchright install chromium
 === "Docker"
 
     ```bash
-    cp .env.example .env
+    cp .env.example .env   # then set PAWGRAB_API_KEY
     docker compose up
     ```
 
@@ -100,7 +100,7 @@ patchright install chromium
 
 ---
 
-## Quick API Overview
+## API Overview
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
@@ -108,12 +108,15 @@ patchright install chromium
 | `/crawl` | POST | Async site crawl (returns job ID) |
 | `/crawl/{job_id}` | GET | Poll crawl status with pagination |
 | `/crawl/{job_id}/stream` | GET | Real-time SSE stream with heartbeats |
-| `/extract` | POST | Structured data extraction |
+| `/agent` | POST | Structured data extraction from a goal |
+| `/batch/extract` | POST | Structured data extraction from many URLs |
 | `/batch/scrape` | POST | Batch scrape multiple URLs |
 | `/batch/{job_id}` | GET | Poll batch status with pagination |
 | `/search` | POST | Search the web and scrape results (parallel) |
 | `/map` | POST | Discover URLs from sitemap |
 | `/proxy/pool` | POST/GET | Manage proxy pool |
+| `/index/search` | POST | Search pages already scraped |
+| `/v2/*` | | [Firecrawl-compatible routes](firecrawl-compat.md) |
 | `/health` | GET | Health check (API, Redis, browser pool, memory) |
 | `/status` | GET | Service info and version |
 
