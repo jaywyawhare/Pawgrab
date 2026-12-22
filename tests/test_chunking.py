@@ -1,5 +1,3 @@
-"""Tests for Phase 3: Content chunking strategies."""
-
 import pytest
 
 from pawgrab.ai.chunking import (
@@ -7,6 +5,7 @@ from pawgrab.ai.chunking import (
     SemanticChunker,
     SlidingWindowChunker,
     get_chunker,
+    split_by_chars,
 )
 
 
@@ -92,3 +91,27 @@ class TestChunkerFactory:
     def test_unknown_raises(self):
         with pytest.raises(ValueError, match="Unknown chunking strategy"):
             get_chunker("unknown")
+
+
+class TestOversizedInput:
+    TABLE = "\n".join(f"| row {i} | value {i} |" for i in range(300))
+
+    @pytest.mark.parametrize("strategy", ["fixed", "sliding", "semantic"])
+    def test_text_without_sentences_is_still_split(self, strategy):
+        chunks = get_chunker(strategy, chunk_size=100, overlap=10).chunk(self.TABLE)
+        assert len(chunks) > 1
+        assert max(len(c.split()) for c in chunks) <= 100
+        joined = "\n".join(chunks)
+        assert all(f"value {i} |" in joined for i in range(300))
+        assert "\n" in chunks[0]
+
+    def test_overlap_larger_than_chunk_still_advances(self):
+        chunks = get_chunker("sliding", chunk_size=100, overlap=500).chunk("word " * 1000)
+        assert len(chunks) < 25
+
+
+def test_split_by_chars_loses_nothing_and_respects_the_limit():
+    text = "\n\n".join(f"Paragraph {i} " + "w" * (i % 90) for i in range(200)) + "漢" * 2500
+    pieces = split_by_chars(text, 1000)
+    assert max(map(len, pieces)) <= 1000
+    assert "".join("".join(pieces).split()) == "".join(text.split())

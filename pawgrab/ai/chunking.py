@@ -1,22 +1,15 @@
-"""Content chunking strategies for large-page extraction."""
-
 from __future__ import annotations
 
 import re
 
 
 class FixedLengthChunker:
-    """Split text into chunks of approximately `chunk_size` words.
-
-    Splits at sentence boundaries when possible.
-    """
-
     def __init__(self, chunk_size: int = 1000, overlap: int = 0):
         self.chunk_size = chunk_size
-        self.overlap = overlap
+        self.overlap = min(overlap, chunk_size // 2)
 
     def chunk(self, text: str) -> list[str]:
-        sentences = _split_sentences(text)
+        sentences = [part for s in _split_sentences(text) for part in _split_oversized(s, self.chunk_size)]
         if not sentences:
             return [text] if text.strip() else []
 
@@ -28,20 +21,15 @@ class FixedLengthChunker:
             words = len(sentence.split())
             if current_words + words > self.chunk_size and current:
                 chunks.append(" ".join(current))
-                if self.overlap > 0:
-                    overlap_sentences: list[str] = []
-                    overlap_words = 0
-                    for s in reversed(current):
-                        sw = len(s.split())
-                        if overlap_words + sw > self.overlap:
-                            break
-                        overlap_sentences.insert(0, s)
-                        overlap_words += sw
-                    current = overlap_sentences
-                    current_words = overlap_words
-                else:
-                    current = []
-                    current_words = 0
+                overlap_sentences: list[str] = []
+                current_words = 0
+                for s in reversed(current) if self.overlap > 0 else ():
+                    sw = len(s.split())
+                    if current_words + sw > self.overlap:
+                        break
+                    overlap_sentences.insert(0, s)
+                    current_words += sw
+                current = overlap_sentences
             current.append(sentence)
             current_words += words
 
@@ -52,27 +40,19 @@ class FixedLengthChunker:
 
 
 class SlidingWindowChunker:
-    """Overlapping sliding window chunks.
-
-    Each chunk has `chunk_size` words with `overlap` words overlapping
-    between adjacent chunks.
-    """
-
     def __init__(self, chunk_size: int = 1000, overlap: int = 200):
         self.chunk_size = chunk_size
-        self.overlap = overlap
+        self.overlap = min(overlap, chunk_size // 2)
 
     def chunk(self, text: str) -> list[str]:
-        words = text.split()
+        words = list(re.finditer(r"\S+", text))
         if len(words) <= self.chunk_size:
             return [text] if text.strip() else []
 
         step = max(self.chunk_size - self.overlap, 1)
         chunks: list[str] = []
         for i in range(0, len(words), step):
-            chunk_words = words[i : i + self.chunk_size]
-            if chunk_words:
-                chunks.append(" ".join(chunk_words))
+            chunks.append(text[words[i].start() : words[min(i + self.chunk_size, len(words)) - 1].end()])
             if i + self.chunk_size >= len(words):
                 break
 
@@ -80,19 +60,12 @@ class SlidingWindowChunker:
 
 
 class SemanticChunker:
-    """Split at topic boundaries using sentence-level similarity.
-
-    Uses a lightweight approach: splits at paragraph/heading boundaries
-    and merges small paragraphs until chunk_size is reached.
-    This avoids requiring heavy embedding models.
-    """
-
     def __init__(self, chunk_size: int = 1000):
         self.chunk_size = chunk_size
 
     def chunk(self, text: str) -> list[str]:
         paragraphs = re.split(r"\n\s*\n|(?=^#{1,6}\s)", text, flags=re.MULTILINE)
-        paragraphs = [p.strip() for p in paragraphs if p.strip()]
+        paragraphs = [part for p in paragraphs if p.strip() for part in _split_oversized(p.strip(), self.chunk_size)]
 
         if not paragraphs:
             return [text] if text.strip() else []
@@ -103,13 +76,7 @@ class SemanticChunker:
 
         for para in paragraphs:
             words = len(para.split())
-            is_heading = para.startswith("#")
-            if is_heading and current and current_words > 0:
-                chunks.append("\n\n".join(current))
-                current = []
-                current_words = 0
-
-            if current_words + words > self.chunk_size and current:
+            if current and (re.match(r"#{1,6}\s", para) or current_words + words > self.chunk_size):
                 chunks.append("\n\n".join(current))
                 current = []
                 current_words = 0
@@ -123,12 +90,36 @@ class SemanticChunker:
         return chunks
 
 
+def pack_chunks(chunks: list[str], chunk_size: int) -> list[str]:
+    """Join neighbouring chunks that fit into *chunk_size* words together."""
+    packed: list[str] = []
+    last_words = 0
+    for chunk in chunks:
+        words = len(chunk.split())
+        if packed and last_words + words <= chunk_size:
+            packed[-1] += "\n\n" + chunk
+            last_words += words
+        else:
+            packed.append(chunk)
+            last_words = words
+    return packed
+
+
+def split_by_chars(text: str, limit: int) -> list[str]:
+    """Split *text* into pieces of at most *limit* characters, at paragraph or line breaks where possible."""
+    pieces: list[str] = []
+    while len(text) > limit:
+        cut = next((at for sep in ("\n\n", "\n", " ") if (at := text.rfind(sep, limit // 2, limit)) > 0), limit)
+        pieces.append(text[:cut])
+        text = text[cut:].lstrip()
+    return [piece for piece in (*pieces, text) if piece.strip()]
+
+
 def get_chunker(
     strategy: str,
     chunk_size: int = 1000,
     overlap: int = 200,
 ):
-    """Create a chunker by strategy name."""
     match strategy:
         case "fixed":
             return FixedLengthChunker(chunk_size=chunk_size, overlap=overlap)
@@ -140,7 +131,28 @@ def get_chunker(
             raise ValueError(f"Unknown chunking strategy: {strategy}")
 
 
+def _split_oversized(text: str, max_words: int) -> list[str]:
+    """Cut a passage longer than *max_words*, at line breaks where possible."""
+    if len(text.split()) <= max_words:
+        return [text]
+    parts: list[str] = []
+    current: list[str] = []
+    count = 0
+    for line in text.splitlines():
+        words = line.split()
+        if count + len(words) > max_words and current:
+            parts.append("\n".join(current))
+            current, count = [], 0
+        if len(words) > max_words:
+            parts.extend(" ".join(words[i : i + max_words]) for i in range(0, len(words), max_words))
+            continue
+        current.append(line)
+        count += len(words)
+    if current:
+        parts.append("\n".join(current))
+    return parts
+
+
 def _split_sentences(text: str) -> list[str]:
-    """Split text into sentences at period/question/exclamation boundaries."""
     sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z])", text)
     return [s.strip() for s in sentences if s.strip()]
