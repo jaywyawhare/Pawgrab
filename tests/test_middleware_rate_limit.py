@@ -1,9 +1,10 @@
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from pawgrab.config import settings
 from pawgrab.middleware.rate_limit import APIRateLimitMiddleware
 
 
@@ -19,48 +20,40 @@ def _make_app(rpm: int = 600) -> FastAPI:
 
 
 class TestClientKeyExtraction:
-    def test_bearer_token_used_as_key(self):
-        middleware = APIRateLimitMiddleware(_make_app(), rpm=600)
+    def _key(self, monkeypatch, headers, host="1.2.3.4", **config):
+        for name, value in config.items():
+            monkeypatch.setattr(settings, name, value)
         req = MagicMock()
-        req.headers = {"Authorization": "Bearer mytoken123"}
-        req.client = MagicMock(host="1.2.3.4")
-        assert middleware._get_client_key(req) == "key:mytoken123"
+        req.headers = headers
+        req.client = MagicMock(host=host) if host else None
+        return APIRateLimitMiddleware(_make_app(), rpm=600)._get_client_key(req)
 
-    def test_ip_used_when_no_auth(self):
-        middleware = APIRateLimitMiddleware(_make_app(), rpm=600)
-        req = MagicMock()
-        req.headers = {}
-        req.client = MagicMock(host="1.2.3.4")
-        with patch("pawgrab.config.settings") as mock_settings:
-            mock_settings.trusted_proxy_ips = ""
-            assert middleware._get_client_key(req) == "ip:1.2.3.4"
+    def test_valid_token_used_as_key(self, monkeypatch):
+        assert self._key(monkeypatch, {"Authorization": "Bearer mytoken123"}, api_key="mytoken123") == "key:mytoken123"
+        assert self._key(monkeypatch, {"Authorization": "Bearer vip"}, api_key="", api_rate_limits='{"vip": 5}') == "key:vip"
 
-    def test_unknown_ip_when_no_client(self):
-        middleware = APIRateLimitMiddleware(_make_app(), rpm=600)
-        req = MagicMock()
-        req.headers = {}
-        req.client = None
-        with patch("pawgrab.config.settings") as mock_settings:
-            mock_settings.trusted_proxy_ips = ""
-            assert middleware._get_client_key(req) == "ip:unknown"
+    def test_made_up_token_does_not_get_its_own_bucket(self, monkeypatch):
+        assert self._key(monkeypatch, {"Authorization": "Bearer random1"}, api_key="") == "ip:1.2.3.4"
+        assert self._key(monkeypatch, {"Authorization": "Bearer random1"}, api_key="real") == "ip:1.2.3.4"
 
-    def test_trusted_proxy_uses_forwarded_for(self):
-        middleware = APIRateLimitMiddleware(_make_app(), rpm=600)
-        req = MagicMock()
-        req.headers = {"X-Forwarded-For": "10.0.0.1, 10.0.0.2"}
-        req.client = MagicMock(host="192.168.1.1")
-        with patch("pawgrab.config.settings") as mock_settings:
-            mock_settings.trusted_proxy_ips = "192.168.1.1"
-            assert middleware._get_client_key(req) == "ip:10.0.0.1"
+    def test_forwarded_for_prefix_cannot_be_spoofed(self, monkeypatch):
+        """Proxies append, so everything left of the last untrusted hop is client-supplied."""
+        headers = {"X-Forwarded-For": "6.6.6.6, 9.9.9.9, 192.168.1.2"}
+        assert self._key(monkeypatch, headers, host="192.168.1.1", trusted_proxy_ips="192.168.1.1,192.168.1.2") == "ip:9.9.9.9"
+        assert self._key(monkeypatch, headers, host="192.168.1.1", trusted_proxy_ips="192.168.0.0/16") == "ip:9.9.9.9"
 
-    def test_untrusted_proxy_ignores_forwarded_for(self):
-        middleware = APIRateLimitMiddleware(_make_app(), rpm=600)
-        req = MagicMock()
-        req.headers = {"X-Forwarded-For": "10.0.0.1"}
-        req.client = MagicMock(host="1.2.3.4")
-        with patch("pawgrab.config.settings") as mock_settings:
-            mock_settings.trusted_proxy_ips = "192.168.1.1"
-            assert middleware._get_client_key(req) == "ip:1.2.3.4"
+    @pytest.mark.parametrize(
+        "headers,host,trusted,expected",
+        [
+            ({}, "1.2.3.4", "", "ip:1.2.3.4"),
+            ({}, None, "", "ip:unknown"),
+            ({"X-Forwarded-For": "10.0.0.1"}, "192.168.1.1", "192.168.1.1", "ip:10.0.0.1"),
+            ({"X-Forwarded-For": "10.0.0.1"}, "1.2.3.4", "192.168.1.1", "ip:1.2.3.4"),
+        ],
+        ids=["ip_without_auth", "no_client_address", "trusted_proxy", "untrusted_proxy"],
+    )
+    def test_address_used_without_a_key(self, monkeypatch, headers, host, trusted, expected):
+        assert self._key(monkeypatch, headers, host=host, trusted_proxy_ips=trusted) == expected
 
 
 class TestSkipPaths:
@@ -79,7 +72,6 @@ class TestRateLimitHeaders:
         assert "x-ratelimit-remaining" in resp.headers
 
 
-@pytest.mark.asyncio
 async def test_rate_limit_exceeded_returns_429():
     from starlette.requests import Request
 
@@ -109,3 +101,13 @@ async def test_rate_limit_exceeded_returns_429():
     response = await middleware.dispatch(request, AsyncMock())
     assert response.status_code == 429
     assert response.headers.get("Retry-After") == "60"
+
+
+async def test_per_key_limit_is_reported_and_bad_config_is_ignored(monkeypatch):
+    monkeypatch.setattr(settings, "api_rate_limits", '{"vip": 5, "zero": 0, "text": "x"}')
+    resp = TestClient(_make_app(rpm=100)).get("/test", headers={"Authorization": "Bearer vip"})
+    assert resp.headers["x-ratelimit-limit"] == "5"
+    resp = TestClient(_make_app(rpm=100)).get("/test", headers={"Authorization": "Bearer zero"})
+    assert resp.headers["x-ratelimit-limit"] == "100"
+    monkeypatch.setattr(settings, "api_rate_limits", "[1]")
+    assert TestClient(_make_app(rpm=100)).get("/test").status_code == 200
