@@ -480,15 +480,16 @@ tbody tr:hover { background: var(--bg-subtle); }
 </div>
 
 <script>
+localStorage.removeItem('pawgrab_api_key');
+
 function getSettings() {
   return {
-    url: localStorage.getItem('pawgrab_api_url') || 'http://localhost:8000',
-    key: localStorage.getItem('pawgrab_api_key') || ''
+    url: localStorage.getItem('pawgrab_api_url') || (location.protocol.startsWith('http') ? location.origin : 'http://localhost:8000'),
+    key: sessionStorage.getItem('pawgrab_api_key') || ''
   };
 }
 
-function apiHeaders() {
-  const { key } = getSettings();
+function apiHeaders(key = getSettings().key) {
   const h = { 'Content-Type': 'application/json' };
   if (key) h['Authorization'] = 'Bearer ' + key;
   return h;
@@ -501,24 +502,44 @@ async function api(method, path, body) {
     headers: apiHeaders(),
     body: body ? JSON.stringify(body) : undefined
   });
+  if (res.status === 401) throw new Error('API key missing or wrong. Enter it in Settings.');
   return res.json();
 }
 
+const STYLED_STATUSES = ['ok','completed','healthy','degraded','in_progress','running','queued','unhealthy','failed','error'];
 function badge(status) {
-  const cls = ['ok','completed','healthy'].includes(status) ? status
-    : ['degraded','in_progress','running','queued'].includes(status) ? status
-    : ['unhealthy','failed','error'].includes(status) ? status
-    : 'unknown';
-  return `<span class="badge badge-${cls}"><span class="badge-dot"></span>${status}</span>`;
+  const cls = STYLED_STATUSES.includes(status) ? status : 'unknown';
+  return `<span class="badge badge-${cls}"><span class="badge-dot"></span>${escHtml(status)}</span>`;
 }
 
 function jsonBlock(data, label = 'JSON') {
   const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
   const id = 'code-' + Math.random().toString(36).slice(2, 8);
-  return `<div class="code-wrap"><div class="code-header"><span class="code-label">${label}</span><button class="code-copy" onclick="navigator.clipboard.writeText(document.getElementById('${id}').textContent);this.textContent='Copied';setTimeout(()=>this.textContent='Copy',1500)">Copy</button></div><pre class="code-body" id="${id}">${escHtml(text)}</pre></div>`;
+  return `<div class="code-wrap"><div class="code-header"><span class="code-label">${escHtml(label)}</span><button class="code-copy" onclick="navigator.clipboard.writeText(document.getElementById('${id}').textContent);this.textContent='Copied';setTimeout(()=>this.textContent='Copy',1500)">Copy</button></div><pre class="code-body" id="${id}">${escHtml(text)}</pre></div>`;
 }
 
-function escHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+function escHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+
+const errorBox = (message) => `<div class="error-box">${escHtml(message)}</div>`;
+
+const card = (label, valueHtml, style = '') => `<div class="card"><div class="card-label">${label}</div><div class="card-value"${style && ` style="${style}"`}>${valueHtml}</div></div>`;
+
+const pageHeader = (title, desc) => `<h1 class="page-title">${title}</h1><p class="page-desc">${desc}</p>`;
+
+const splitList = (text) => text.split(',').map(s => s.trim()).filter(Boolean);
+
+const trackedJobs = () => JSON.parse(localStorage.getItem('pawgrab_tracked_jobs') || '[]');
+
+const saveTrackedJobs = (jobs) => localStorage.setItem('pawgrab_tracked_jobs', JSON.stringify(jobs));
+
+const trackJob = (id, type, url) => saveTrackedJobs([{ id, type, url, created: new Date().toISOString() }, ...trackedJobs()].slice(0, 50));
+
+const getJob = (id, type, limit) => api('GET', `${type === 'batch' ? '/batch/' : '/crawl/'}${encodeURIComponent(id)}?page=1&limit=${limit}`);
+
+function setButton(btn, text, disabled = false) {
+  btn.disabled = disabled;
+  btn.textContent = text;
+}
 
 let healthInterval;
 function startHealthPoll() {
@@ -553,33 +574,29 @@ document.querySelectorAll('.nav-link').forEach(el => {
 
 pages.overview = async function() {
   const $ = document.getElementById('main');
-  $.innerHTML = '<h1 class="page-title">Overview</h1><p class="page-desc">API health and quick actions.</p><div class="spinner"></div>';
+  const header = pageHeader('Overview', 'API health and quick actions.');
+  $.innerHTML = header + '<div class="spinner"></div>';
 
-  let health;
+  let health, authError = '';
   try {
     health = await api('GET', '/health');
+    await api('GET', '/health/capabilities').catch(e => { authError = `<div class="error-box">${escHtml(e.message)} <a href="#" onclick="navigate('settings');return false">Settings</a></div>`; });
   } catch(e) {
-    $.innerHTML = `<h1 class="page-title">Overview</h1><p class="page-desc">API health and quick actions.</p><div class="error-box">Cannot connect to API — ${escHtml(e.message)}. Check <a href="#" onclick="navigate('settings');return false">Settings</a>.</div>`;
+    $.innerHTML = `${header}<div class="error-box">Cannot connect to API: ${escHtml(e.message)}. Check <a href="#" onclick="navigate('settings');return false">Settings</a>.</div>`;
     return;
   }
 
   let cardsHtml = '';
-  cardsHtml += `<div class="card"><div class="card-label">Status</div><div class="card-value">${badge(health.status || 'ok')}</div></div>`;
-  if (health.components) {
-    for (const [k, v] of Object.entries(health.components)) {
-      const st = typeof v === 'object' ? (v.status || (v.ok ? 'ok' : 'unhealthy')) : 'ok';
-      const detail = typeof v === 'object' && v.detail ? `<div class="card-footer">${escHtml(v.detail)}</div>` : '';
-      cardsHtml += `<div class="card"><div class="card-label">${escHtml(k.replace(/_/g,' '))}</div><div class="card-value">${badge(st)}</div>${detail}</div>`;
-    }
-  }
-  if (health.memory_usage_pct != null) {
-    cardsHtml += `<div class="card"><div class="card-label">Memory</div><div class="card-value">${health.memory_usage_pct.toFixed(1)}%</div></div>`;
+  cardsHtml += card('Status', badge(health.status || 'ok'));
+  for (const [k, v] of Object.entries(health.checks || {})) {
+    const value = k === 'memory' ? escHtml(v) : badge(v === 'unavailable' ? 'unhealthy' : v);
+    cardsHtml += card(escHtml(k.replace(/_/g,' ')), value);
   }
 
   const { url, key } = getSettings();
   $.innerHTML = `
-    <h1 class="page-title">Overview</h1>
-    <p class="page-desc">API health and quick actions.</p>
+    ${header}
+    ${authError}
     <div class="section"><h2 class="section-title">Service Health</h2><div class="cards">${cardsHtml}</div></div>
     <div class="section"><h2 class="section-title">Quick Actions</h2>
       <div class="quick-actions">
@@ -600,8 +617,7 @@ pages.overview = async function() {
 pages.scrape = function() {
   const $ = document.getElementById('main');
   $.innerHTML = `
-    <h1 class="page-title">Scrape</h1>
-    <p class="page-desc">Extract content from any URL.</p>
+    ${pageHeader('Scrape', 'Extract content from any URL.')}
     <form id="scrape-form">
       <div class="field"><label class="field-label">URL</label><input class="input" id="s-url" type="url" placeholder="https://example.com" required></div>
       <div class="field"><label class="field-label">Output Formats</label>
@@ -640,7 +656,7 @@ pages.scrape = function() {
     e.preventDefault();
     const btn = document.getElementById('s-submit');
     const out = document.getElementById('scrape-result');
-    btn.disabled = true; btn.textContent = 'Scraping...';
+    setButton(btn, 'Scraping...', true);
     out.innerHTML = '<div class="spinner"></div>';
 
     const formats = [...document.querySelectorAll('#scrape-form .checkbox-group input:checked')].map(i => i.value);
@@ -657,23 +673,23 @@ pages.scrape = function() {
     const css = document.getElementById('s-css').value.trim();
     if (css) body.css_selector = css;
     const excl = document.getElementById('s-excluded').value.trim();
-    if (excl) body.excluded_tags = excl.split(',').map(s => s.trim()).filter(Boolean);
+    if (excl) body.excluded_tags = splitList(excl);
 
     try {
       const data = await api('POST', '/scrape', body);
-      btn.disabled = false; btn.textContent = 'Scrape';
+      setButton(btn, 'Scrape');
 
       if (data.error && !data.success) {
-        out.innerHTML = `<div class="error-box">${escHtml(data.error)}</div>`;
+        out.innerHTML = errorBox(data.error);
         return;
       }
 
       let metaHtml = '';
       if (data.metadata) {
         metaHtml = '<div class="cards">';
-        if (data.metadata.title) metaHtml += `<div class="card"><div class="card-label">Title</div><div class="card-value" style="font-size:0.82rem">${escHtml(data.metadata.title)}</div></div>`;
-        metaHtml += `<div class="card"><div class="card-label">Status</div><div class="card-value">${data.metadata.status_code || '—'}</div></div>`;
-        metaHtml += `<div class="card"><div class="card-label">Words</div><div class="card-value">${data.metadata.word_count || '—'}</div></div>`;
+        if (data.metadata.title) metaHtml += card('Title', escHtml(data.metadata.title), 'font-size:0.82rem');
+        metaHtml += card('Status', escHtml(data.metadata.status_code || '-'));
+        metaHtml += card('Words', escHtml(data.metadata.word_count || '-'));
         metaHtml += '</div>';
       }
 
@@ -697,7 +713,7 @@ pages.scrape = function() {
 
       let screenshotHtml = '';
       if (data.screenshot_base64) {
-        screenshotHtml = `<div class="section"><h2 class="section-title">Screenshot</h2><img class="img-preview" src="data:image/png;base64,${data.screenshot_base64}" alt="Screenshot"></div>`;
+        screenshotHtml = `<div class="section"><h2 class="section-title">Screenshot</h2><img class="img-preview" src="data:image/png;base64,${escHtml(data.screenshot_base64)}" alt="Screenshot"></div>`;
       }
 
       out.innerHTML = `<div class="section"><h2 class="section-title">Response</h2>${metaHtml}${tabsHtml}${contentHtml}${screenshotHtml}</div>`;
@@ -711,8 +727,8 @@ pages.scrape = function() {
         });
       });
     } catch(err) {
-      btn.disabled = false; btn.textContent = 'Scrape';
-      out.innerHTML = `<div class="error-box">${escHtml(err.message)}</div>`;
+      setButton(btn, 'Scrape');
+      out.innerHTML = errorBox(err.message);
     }
   });
 };
@@ -720,8 +736,7 @@ pages.scrape = function() {
 pages.crawl = function() {
   const $ = document.getElementById('main');
   $.innerHTML = `
-    <h1 class="page-title">Crawl</h1>
-    <p class="page-desc">Crawl an entire site with real-time progress.</p>
+    ${pageHeader('Crawl', 'Crawl an entire site with real-time progress.')}
     <form id="crawl-form">
       <div class="field"><label class="field-label">Start URL</label><input class="input" id="c-url" type="url" placeholder="https://docs.example.com" required></div>
       <div class="form-row">
@@ -729,7 +744,7 @@ pages.crawl = function() {
         <div class="field"><label class="field-label">Max Depth: <span id="c-depth-val">3</span></label><input type="range" id="c-depth" min="1" max="10" value="3" style="width:100%;accent-color:var(--accent)"></div>
       </div>
       <div class="field"><label class="field-label">Strategy</label>
-        <select class="select" id="c-strategy"><option value="bfs">Breadth-First (BFS)</option><option value="dfs">Depth-First (DFS)</option><option value="bestfirst">Best-First</option></select>
+        <select class="select" id="c-strategy"><option value="bfs">Breadth-First (BFS)</option><option value="dfs">Depth-First (DFS)</option><option value="best_first">Best-First</option></select>
       </div>
       <div class="field"><label class="field-label">Output Formats</label>
         <div class="checkbox-group" id="c-formats">
@@ -738,8 +753,8 @@ pages.crawl = function() {
           <label class="checkbox-label"><input type="checkbox" value="text"> text</label>
         </div>
       </div>
-      <div class="field"><label class="field-label">Include Paths</label><input class="input" id="c-include" placeholder="/docs/*, /blog/*"></div>
-      <div class="field"><label class="field-label">Exclude Paths</label><input class="input" id="c-exclude" placeholder="/login, /admin/*"></div>
+      <div class="field"><label class="field-label">Include Paths</label><input class="input" id="c-include" placeholder="Regular expressions, e.g. ^/docs/, ^/blog/"></div>
+      <div class="field"><label class="field-label">Exclude Paths</label><input class="input" id="c-exclude" placeholder="^/login, ^/admin/"></div>
       <div class="form-actions"><button type="submit" class="btn btn-primary" id="c-submit">Start Crawl</button></div>
     </form>
     <div id="crawl-monitor"></div>`;
@@ -751,7 +766,7 @@ pages.crawl = function() {
     e.preventDefault();
     const btn = document.getElementById('c-submit');
     const mon = document.getElementById('crawl-monitor');
-    btn.disabled = true; btn.textContent = 'Starting...';
+    setButton(btn, 'Starting...', true);
 
     const formats = [...document.querySelectorAll('#c-formats input:checked')].map(i => i.value);
     const body = {
@@ -762,22 +777,20 @@ pages.crawl = function() {
       formats,
     };
     const inc = document.getElementById('c-include').value.trim();
-    if (inc) body.include_path_patterns = inc.split(',').map(s => s.trim()).filter(Boolean);
+    if (inc) body.include_path_patterns = splitList(inc);
     const exc = document.getElementById('c-exclude').value.trim();
-    if (exc) body.exclude_path_patterns = exc.split(',').map(s => s.trim()).filter(Boolean);
+    if (exc) body.exclude_path_patterns = splitList(exc);
 
     try {
       const data = await api('POST', '/crawl', body);
-      btn.disabled = false; btn.textContent = 'Start Crawl';
+      setButton(btn, 'Start Crawl');
 
       if (!data.job_id) {
-        mon.innerHTML = `<div class="error-box">${escHtml(data.error || 'No job ID returned')}</div>`;
+        mon.innerHTML = errorBox(data.error || 'No job ID returned');
         return;
       }
 
-      const tracked = JSON.parse(localStorage.getItem('pawgrab_tracked_jobs') || '[]');
-      tracked.unshift({ id: data.job_id, type: 'crawl', url: body.url, created: new Date().toISOString() });
-      localStorage.setItem('pawgrab_tracked_jobs', JSON.stringify(tracked.slice(0, 50)));
+      trackJob(data.job_id, 'crawl', body.url);
 
       document.getElementById('crawl-form').classList.add('hidden');
       mon.innerHTML = `
@@ -788,14 +801,14 @@ pages.crawl = function() {
           <div class="sse-log" id="cm-log"></div>
           <div class="form-actions">
             <button class="btn" id="cm-results">Load Results</button>
-            <button class="btn" onclick="navigate('crawl')">New Crawl</button>
+            <button class="btn" onclick="pages.crawl()">New Crawl</button>
           </div>
           <div id="cm-results-area"></div>
         </div>`;
 
       const { url: apiUrl } = getSettings();
       try {
-        const res = await fetch(apiUrl + '/crawl/' + data.job_id + '/stream', { headers: apiHeaders() });
+        const res = await fetch(apiUrl + '/crawl/' + encodeURIComponent(data.job_id) + '/stream', { headers: apiHeaders() });
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
@@ -815,7 +828,7 @@ pages.crawl = function() {
                 const raw = line.slice(6);
                 let parsed;
                 try { parsed = JSON.parse(raw); } catch { parsed = raw; }
-                log.innerHTML += `<div><span class="sse-event">[${evtName || 'message'}]</span>${escHtml(typeof parsed === 'string' ? parsed : JSON.stringify(parsed))}</div>`;
+                log.innerHTML += `<div><span class="sse-event">[${escHtml(evtName || 'message')}]</span>${escHtml(typeof parsed === 'string' ? parsed : JSON.stringify(parsed))}</div>`;
                 log.scrollTop = log.scrollHeight;
                 if (parsed && parsed.pages_scraped != null) {
                   const total = parsed.total_pages || body.max_pages;
@@ -823,51 +836,48 @@ pages.crawl = function() {
                   document.getElementById('cm-bar').style.width = pct + '%';
                   document.getElementById('cm-pages').textContent = parsed.pages_scraped + ' / ' + total;
                 }
-                if (parsed && parsed.status) {
-                  document.getElementById('cm-status').innerHTML = badge(parsed.status);
-                }
+                const status = ['completed', 'failed', 'cancelled'].includes(evtName) ? evtName : 'in_progress';
+                document.getElementById('cm-status').innerHTML = badge(status);
                 evtName = null;
               }
             }
           }
         }
         read().catch(() => {});
-      } catch { /* SSE not available */ }
+      } catch {}
 
       document.getElementById('cm-results').addEventListener('click', async () => {
         const area = document.getElementById('cm-results-area');
         area.innerHTML = '<div class="spinner"></div>';
         try {
-          const res = await api('GET', '/crawl/' + data.job_id + '?page=1&limit=50');
-          let html = `<h2 class="section-title">Results (${res.total_results || (res.results || []).length} pages)</h2>`;
+          const res = await getJob(data.job_id, 'crawl', 50);
+          let html = `<h2 class="section-title">Results (${escHtml(res.total_results || (res.results || []).length)} pages)</h2>`;
           if (res.results && res.results.length) {
             html += '<div class="table-wrap"><table><thead><tr><th>URL</th><th>Status</th><th>Words</th></tr></thead><tbody>';
             for (const r of res.results) {
-              html += `<tr><td class="mono" style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(r.url || r.metadata?.url || '—')}</td><td>${r.metadata?.status_code || '—'}</td><td>${r.metadata?.word_count || '—'}</td></tr>`;
+              html += `<tr><td class="mono" style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(r.url || r.metadata?.url || '-')}</td><td>${escHtml(r.metadata?.status_code || '-')}</td><td>${escHtml(r.metadata?.word_count || '-')}</td></tr>`;
             }
             html += '</tbody></table></div>';
           }
           html += jsonBlock(res);
           area.innerHTML = html;
         } catch(err) {
-          area.innerHTML = `<div class="error-box">${escHtml(err.message)}</div>`;
+          area.innerHTML = errorBox(err.message);
         }
       });
 
     } catch(err) {
-      btn.disabled = false; btn.textContent = 'Start Crawl';
-      mon.innerHTML = `<div class="error-box">${escHtml(err.message)}</div>`;
+      setButton(btn, 'Start Crawl');
+      mon.innerHTML = errorBox(err.message);
     }
   });
 };
 
 pages.jobs = function() {
   const $ = document.getElementById('main');
-  const jobs = JSON.parse(localStorage.getItem('pawgrab_tracked_jobs') || '[]');
 
   $.innerHTML = `
-    <h1 class="page-title">Jobs</h1>
-    <p class="page-desc">Track crawl and batch jobs.</p>
+    ${pageHeader('Jobs', 'Track crawl and batch jobs.')}
     <div style="display:flex;gap:0.5rem;margin-bottom:1.5rem;flex-wrap:wrap;align-items:flex-end">
       <div style="flex:1;min-width:200px"><label class="field-label">Track a Job</label><input class="input" id="j-add-id" placeholder="Job ID"></div>
       <select class="select" id="j-add-type" style="width:120px"><option value="crawl">Crawl</option><option value="batch">Batch</option></select>
@@ -878,24 +888,22 @@ pages.jobs = function() {
     <div id="jobs-detail"></div>`;
 
   const renderTable = () => {
-    const jobs = JSON.parse(localStorage.getItem('pawgrab_tracked_jobs') || '[]');
+    const jobs = trackedJobs();
     const area = document.getElementById('jobs-table');
     if (jobs.length === 0) { area.innerHTML = '<div class="empty">No tracked jobs. Start a crawl or add a job ID above.</div>'; return; }
     let html = '<div class="table-wrap"><table><thead><tr><th>Job ID</th><th>Type</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead><tbody>';
     for (const j of jobs) {
-      const st = j._status ? badge(j._status) : '—';
-      const created = j.created ? new Date(j.created).toLocaleString() : '—';
-      html += `<tr><td class="mono">${escHtml(j.id)}</td><td>${j.type}</td><td>${st}</td><td class="mono" style="font-size:0.7rem">${created}</td>
-        <td><div style="display:flex;gap:0.3rem"><button class="btn btn-sm" onclick="viewJob('${escHtml(j.id)}','${j.type}')">View</button><button class="btn btn-sm" onclick="removeJob('${escHtml(j.id)}')">Remove</button></div></td></tr>`;
+      const st = j._status ? badge(j._status) : '-';
+      const created = j.created ? new Date(j.created).toLocaleString() : '-';
+      html += `<tr><td class="mono">${escHtml(j.id)}</td><td>${escHtml(j.type)}</td><td>${st}</td><td class="mono" style="font-size:0.7rem">${created}</td>
+        <td><div style="display:flex;gap:0.3rem"><button class="btn btn-sm" data-id="${escHtml(j.id)}" data-type="${escHtml(j.type)}" onclick="viewJob(this.dataset.id, this.dataset.type)">View</button><button class="btn btn-sm" data-id="${escHtml(j.id)}" onclick="removeJob(this.dataset.id)">Remove</button></div></td></tr>`;
     }
     html += '</tbody></table></div>';
     area.innerHTML = html;
   };
 
   window.removeJob = (id) => {
-    let jobs = JSON.parse(localStorage.getItem('pawgrab_tracked_jobs') || '[]');
-    jobs = jobs.filter(j => j.id !== id);
-    localStorage.setItem('pawgrab_tracked_jobs', JSON.stringify(jobs));
+    saveTrackedJobs(trackedJobs().filter(j => j.id !== id));
     renderTable();
     document.getElementById('jobs-detail').innerHTML = '';
   };
@@ -904,38 +912,34 @@ pages.jobs = function() {
     const area = document.getElementById('jobs-detail');
     area.innerHTML = '<div class="spinner"></div>';
     try {
-      const path = type === 'batch' ? '/batch/' : '/crawl/';
-      const data = await api('GET', path + id + '?page=1&limit=20');
+      const data = await getJob(id, type, 20);
       area.innerHTML = `<div class="section"><h2 class="section-title">Job: ${escHtml(id)}</h2>${jsonBlock(data)}</div>`;
     } catch(e) {
-      area.innerHTML = `<div class="error-box">${escHtml(e.message)}</div>`;
+      area.innerHTML = errorBox(e.message);
     }
   };
 
   document.getElementById('j-add').addEventListener('click', () => {
     const id = document.getElementById('j-add-id').value.trim();
-    if (!id) return;
+    if (!/^[a-f0-9]{12}$/.test(id)) return;
     const type = document.getElementById('j-add-type').value;
-    let jobs = JSON.parse(localStorage.getItem('pawgrab_tracked_jobs') || '[]');
-    jobs.unshift({ id, type, url: '', created: new Date().toISOString() });
-    localStorage.setItem('pawgrab_tracked_jobs', JSON.stringify(jobs.slice(0, 50)));
+    trackJob(id, type, '');
     document.getElementById('j-add-id').value = '';
     renderTable();
   });
 
   document.getElementById('j-refresh').addEventListener('click', async () => {
     const btn = document.getElementById('j-refresh');
-    btn.disabled = true; btn.textContent = 'Refreshing...';
-    let jobs = JSON.parse(localStorage.getItem('pawgrab_tracked_jobs') || '[]');
+    setButton(btn, 'Refreshing...', true);
+    const jobs = trackedJobs();
     for (const j of jobs) {
       try {
-        const path = j.type === 'batch' ? '/batch/' : '/crawl/';
-        const data = await api('GET', path + j.id + '?page=1&limit=1');
+        const data = await getJob(j.id, j.type, 1);
         j._status = data.status || 'unknown';
       } catch { j._status = 'error'; }
     }
-    localStorage.setItem('pawgrab_tracked_jobs', JSON.stringify(jobs));
-    btn.disabled = false; btn.textContent = 'Refresh All';
+    saveTrackedJobs(jobs);
+    setButton(btn, 'Refresh All');
     renderTable();
   });
 
@@ -944,27 +948,28 @@ pages.jobs = function() {
 
 pages.proxies = async function() {
   const $ = document.getElementById('main');
-  $.innerHTML = '<h1 class="page-title">Proxies</h1><p class="page-desc">Proxy pool health and statistics.</p><div class="spinner"></div>';
+  const header = pageHeader('Proxies', 'Proxy pool health and statistics.');
+  $.innerHTML = header + '<div class="spinner"></div>';
 
   let proxies, stats;
   try {
     [proxies, stats] = await Promise.all([
-      api('GET', '/proxy/pool').catch(() => null),
-      api('GET', '/proxy/pool/stats').catch(() => null)
+      api('GET', '/proxy/pool').then(r => r.proxies),
+      api('GET', '/proxy/pool/stats')
     ]);
   } catch(e) {
-    $.innerHTML += `<div class="error-box">${escHtml(e.message)}</div>`;
+    $.innerHTML = header + errorBox(e.message);
     return;
   }
 
   let statsHtml = '';
   if (stats) {
     statsHtml = '<div class="cards">';
-    if (stats.total != null) statsHtml += `<div class="card"><div class="card-label">Total</div><div class="card-value">${stats.total}</div></div>`;
-    if (stats.healthy != null) statsHtml += `<div class="card"><div class="card-label">Healthy</div><div class="card-value" style="color:var(--green)">${stats.healthy}</div></div>`;
-    if (stats.unhealthy != null) statsHtml += `<div class="card"><div class="card-label">Unhealthy</div><div class="card-value" style="color:var(--red)">${stats.unhealthy}</div></div>`;
-    if (stats.policy) statsHtml += `<div class="card"><div class="card-label">Policy</div><div class="card-value" style="font-size:0.9rem">${escHtml(stats.policy)}</div></div>`;
-    if (stats.avg_speed_ms != null) statsHtml += `<div class="card"><div class="card-label">Avg Speed</div><div class="card-value">${Math.round(stats.avg_speed_ms)}ms</div></div>`;
+    if (stats.total != null) statsHtml += card('Total', escHtml(stats.total));
+    if (stats.active != null) statsHtml += card('Healthy', escHtml(stats.active), 'color:var(--green)');
+    if (stats.evicted != null) statsHtml += card('Unhealthy', escHtml(stats.evicted), 'color:var(--red)');
+    if (stats.policy) statsHtml += card('Policy', escHtml(stats.policy), 'font-size:0.9rem');
+    if (stats.avg_speed) statsHtml += card('Avg Speed', `${Math.round(stats.avg_speed * 1000)}ms`);
     statsHtml += '</div>';
   }
 
@@ -973,10 +978,10 @@ pages.proxies = async function() {
     tableHtml = '<div class="table-wrap"><table><thead><tr><th>Proxy</th><th>Health</th><th>Speed</th><th>Success</th><th>Timeouts</th><th>Failures</th></tr></thead><tbody>';
     for (const p of proxies) {
       let masked = p.url;
-      try { const u = new URL(p.url); const usr = u.username ? u.username.slice(0,3) + '***@' : ''; masked = u.protocol + '//' + usr + u.hostname + ':' + (u.port || '—'); } catch {}
+      try { const u = new URL(p.url); const usr = u.username ? u.username.slice(0,3) + '***@' : ''; masked = u.protocol + '//' + usr + u.hostname + ':' + (u.port || '-'); } catch {}
       const total = (p.succeed||0) + (p.timeouts||0) + (p.failures||0);
-      const rate = total > 0 ? ((p.succeed/total)*100).toFixed(0) + '%' : '—';
-      tableHtml += `<tr><td class="mono">${escHtml(masked)}</td><td>${badge(p.ok ? 'ok' : 'unhealthy')}</td><td class="mono">${p.speed ? Math.round(p.speed) + 'ms' : '—'}</td><td class="mono">${rate}</td><td class="mono">${p.timeouts ?? 0}</td><td class="mono">${p.failures ?? 0}</td></tr>`;
+      const rate = total > 0 ? ((p.succeed/total)*100).toFixed(0) + '%' : '-';
+      tableHtml += `<tr><td class="mono">${escHtml(masked)}</td><td>${badge(p.ok ? 'ok' : 'unhealthy')}</td><td class="mono">${p.speed ? Math.round(p.speed * 1000) + 'ms' : '-'}</td><td class="mono">${rate}</td><td class="mono">${escHtml(p.timeouts ?? 0)}</td><td class="mono">${escHtml(p.failures ?? 0)}</td></tr>`;
     }
     tableHtml += '</tbody></table></div>';
   } else {
@@ -984,21 +989,19 @@ pages.proxies = async function() {
   }
 
   $.innerHTML = `
-    <h1 class="page-title">Proxies</h1>
-    <p class="page-desc">Proxy pool health and statistics.</p>
+    ${header}
     ${statsHtml}${tableHtml}
-    <div class="form-actions"><button class="btn" onclick="navigate('proxies')">Refresh</button></div>`;
+    <div class="form-actions"><button class="btn" onclick="pages.proxies()">Refresh</button></div>`;
 };
 
 pages.settings = function() {
   const { url, key } = getSettings();
   const $ = document.getElementById('main');
   $.innerHTML = `
-    <h1 class="page-title">Settings</h1>
-    <p class="page-desc">Configure your API connection.</p>
+    ${pageHeader('Settings', 'Configure your API connection.')}
     <div style="max-width:500px">
       <div class="field"><label class="field-label">API URL</label><p class="field-desc">The base URL of your Pawgrab API server.</p><input class="input" id="set-url" value="${escHtml(url)}" placeholder="http://localhost:8000"></div>
-      <div class="field"><label class="field-label">API Key</label><p class="field-desc">Optional. Set if your server requires authentication.</p>
+      <div class="field"><label class="field-label">API Key</label><p class="field-desc">Needed if the server has PAWGRAB_API_KEY set. Kept until you close this tab.</p>
         <div style="position:relative"><input class="input" id="set-key" type="password" value="${escHtml(key)}" placeholder="Leave empty for no auth" style="padding-right:3.5rem">
         <button type="button" id="set-toggle" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text-3);font-size:0.72rem;cursor:pointer;font-family:var(--font-mono)">Show</button></div>
       </div>
@@ -1018,7 +1021,7 @@ pages.settings = function() {
 
   document.getElementById('set-save').addEventListener('click', () => {
     localStorage.setItem('pawgrab_api_url', document.getElementById('set-url').value.replace(/\/+$/, ''));
-    localStorage.setItem('pawgrab_api_key', document.getElementById('set-key').value);
+    sessionStorage.setItem('pawgrab_api_key', document.getElementById('set-key').value.trim());
     startHealthPoll();
     const btn = document.getElementById('set-save');
     btn.textContent = 'Saved'; setTimeout(() => btn.textContent = 'Save', 2000);
@@ -1027,19 +1030,18 @@ pages.settings = function() {
   document.getElementById('set-test').addEventListener('click', async () => {
     const btn = document.getElementById('set-test');
     const out = document.getElementById('set-result');
-    btn.disabled = true; btn.textContent = 'Testing...';
+    setButton(btn, 'Testing...', true);
     const testUrl = document.getElementById('set-url').value.replace(/\/+$/, '');
-    const testKey = document.getElementById('set-key').value;
-    const h = { 'Content-Type': 'application/json' };
-    if (testKey) h['Authorization'] = 'Bearer ' + testKey;
+    const testKey = document.getElementById('set-key').value.trim();
     try {
-      const res = await fetch(testUrl + '/health', { headers: h });
-      const data = await res.json();
+      const data = await (await fetch(testUrl + '/health')).json();
+      const res = await fetch(testUrl + '/health/capabilities', { headers: apiHeaders(testKey) });
+      if (res.status === 401) throw new Error('API key missing or wrong');
       out.innerHTML = `<div style="display:flex;align-items:center;gap:0.5rem;margin-top:0.5rem">${badge(data.status || 'ok')}<span style="font-size:0.82rem;color:var(--text-2)">Connection successful</span></div>`;
     } catch(e) {
-      out.innerHTML = `<div class="error-box">Connection failed: ${escHtml(e.message)}</div>`;
+      out.innerHTML = errorBox('Connection failed: ' + e.message);
     }
-    btn.disabled = false; btn.textContent = 'Test Connection';
+    setButton(btn, 'Test Connection');
   });
 };
 
