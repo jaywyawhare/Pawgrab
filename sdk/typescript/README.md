@@ -1,11 +1,13 @@
 # pawgrab-sdk (TypeScript)
 
-Official TypeScript client for the Pawgrab web scraping API. Zero dependencies.
+TypeScript client for the Pawgrab web scraping API, without dependencies.
 
 ## Install
 
 ```bash
-npm install pawgrab-sdk
+git clone https://github.com/jaywyawhare/Pawgrab.git
+(cd Pawgrab/sdk/typescript && npm install && npm run build)
+npm install ./Pawgrab/sdk/typescript
 ```
 
 ## Usage
@@ -15,11 +17,11 @@ import { PawgrabClient } from "pawgrab-sdk";
 
 const client = new PawgrabClient("http://localhost:8000", process.env.PAWGRAB_API_KEY);
 
-// Scrape — clean markdown by default
+// Scrape (Markdown by default)
 const page = await client.scrape("https://example.com");
 console.log(page.markdown);
 
-// Token-cheap LLM enrichment (one fetch, one LLM call)
+// Summary, answer and highlights from one fetch and one LLM call
 const enriched = await client.scrape("https://example.com/article", {
   summary: true,
   question: "What is the main takeaway?",
@@ -36,9 +38,9 @@ const serp = await client.search("python web scraping", {
   exclude_domains: ["pinterest.com"],
 });
 
-// Structured extraction (requires PAWGRAB_OPENAI_API_KEY on the server)
-const { data } = await client.extract("https://example.com", {
-  prompt: "Extract the main heading",
+// Structured extraction (requires an LLM provider on the server)
+const { data } = await client.agent("Extract the main heading", {
+  urls: ["https://example.com"],
 });
 
 // Crawl with polling

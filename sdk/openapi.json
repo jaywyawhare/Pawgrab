@@ -12,7 +12,7 @@
           "Health"
         ],
         "summary": "Health",
-        "description": "Returns status (ok/degraded/unhealthy) with per-component checks.",
+        "description": "Returns status (ok/degraded/unhealthy) with per-component checks; unhealthy is a 503.",
         "operationId": "health_health_get",
         "responses": {
           "200": {
@@ -22,6 +22,9 @@
                 "schema": {}
               }
             }
+          },
+          "503": {
+            "description": "Unhealthy: the configured Redis is unreachable"
           }
         }
       }
@@ -183,6 +186,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/StartLiveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "URL targets a private address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Blocked by robots.txt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -381,7 +404,7 @@
           "Crawl"
         ],
         "summary": "Start Crawl",
-        "description": "Start an async crawl job. Returns a job ID immediately.",
+        "description": "Start an async crawl, or resume one, and return its job ID immediately.",
         "operationId": "start_crawl_crawl_post",
         "requestBody": {
           "required": true,
@@ -728,7 +751,7 @@
           "Agent"
         ],
         "summary": "Agent",
-        "description": "Run a bounded research agent that navigates pages to satisfy a goal/schema.\n\nSupersedes the old single-shot ``/extract``: give a natural-language ``prompt``\n(optionally with seed ``urls`` and a JSON ``schema``) and an ``effort`` budget;\nthe agent fetches, searches, and follows links until it can return the data.",
+        "description": "Run a research agent that searches, fetches pages and follows links until it can answer the prompt.\n\nSeed urls and a JSON schema for the result are optional; effort sets the step budget.",
         "operationId": "agent_agent_post",
         "requestBody": {
           "content": {
@@ -895,7 +918,7 @@
           "Batch"
         ],
         "summary": "Start Batch Scrape",
-        "description": "Start an async batch scrape job for multiple URLs.\n\nReturns a job ID immediately. Poll GET /batch/{job_id} for results.",
+        "description": "Start an async batch scrape and return its job ID. Poll GET /batch/{job_id} for results.",
         "operationId": "start_batch_scrape_batch_scrape_post",
         "requestBody": {
           "content": {
@@ -1039,6 +1062,65 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "Batch"
+        ],
+        "summary": "Cancel Batch",
+        "description": "Cancel a batch scrape. Pages in progress are dropped, finished results are kept.",
+        "operationId": "cancel_batch_batch__job_id__delete",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid job ID format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Job not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/batch/extract": {
@@ -1047,7 +1129,7 @@
           "Batch"
         ],
         "summary": "Start Batch Extract",
-        "description": "Start an async batch extraction job for multiple URLs.",
+        "description": "Start an async batch extraction and return its job ID. Poll GET /batch/extract/{job_id} for results.",
         "operationId": "start_batch_extract_batch_extract_post",
         "requestBody": {
           "content": {
@@ -1187,6 +1269,65 @@
             }
           }
         }
+      },
+      "delete": {
+        "tags": [
+          "Batch"
+        ],
+        "summary": "Cancel Batch Extract",
+        "description": "Cancel a batch extraction. Finished results are kept.",
+        "operationId": "cancel_batch_extract_batch_extract__job_id__delete",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid job ID format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Job not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/map": {
@@ -1195,7 +1336,7 @@
           "Map"
         ],
         "summary": "Map Site",
-        "description": "Discover all URLs on a website via sitemap.xml, robots.txt, and HTML link crawling.\n\nReturns a list of discovered URLs and the discovery method used.",
+        "description": "Discover the URLs of a site from its sitemap, robots.txt or page links, and report which method was used.",
         "operationId": "map_site_map_post",
         "requestBody": {
           "content": {
@@ -1257,7 +1398,7 @@
           "Search"
         ],
         "summary": "Search",
-        "description": "Search the web and scrape each result page.\n\nUses the vendored-in meta-search engine (DuckDuckGo/Bing/Brave scraped\nnatively, \"auto\" merges them, or Google's keyed API) to find URLs, then\nscrapes each one in parallel and returns the content.",
+        "description": "Search the web with the configured provider and scrape each result page in parallel.\n\nSet scrape=false to get only the search results.",
         "operationId": "search_search_post",
         "requestBody": {
           "content": {
@@ -1319,7 +1460,7 @@
           "Parse"
         ],
         "summary": "Parse",
-        "description": "Convert raw HTML to clean output formats using the same extraction\npipeline as /scrape — content cleaning, selector scoping, conversion.",
+        "description": "Convert raw HTML to clean output formats with the same extraction pipeline as /scrape.",
         "operationId": "parse_parse_post",
         "requestBody": {
           "content": {
@@ -1529,7 +1670,7 @@
           "Reader"
         ],
         "summary": "Read",
-        "description": "Auto-detect the URL's platform and route to the transcript, feed, or scrape reader.",
+        "description": "Detect the URL's platform and use its reader: YouTube, Reddit, GitHub, feed, or a plain scrape.",
         "operationId": "read_read_post",
         "requestBody": {
           "content": {
@@ -2046,7 +2187,7 @@
           "Metrics"
         ],
         "summary": "Client Usage",
-        "description": "Get usage analytics for the calling client.\n\nA caller may only read their own usage — the path key must match the key\nderived from their credentials (prevents reading another tenant's analytics).",
+        "description": "Get the caller's own usage analytics. The path key must match the one derived from their credentials.",
         "operationId": "client_usage_usage__client_key__get",
         "parameters": [
           {
@@ -2322,6 +2463,7 @@
         "properties": {
           "prompt": {
             "type": "string",
+            "minLength": 1,
             "title": "Prompt",
             "description": "Natural-language goal, e.g. 'find the pricing tiers and their monthly cost'"
           },
@@ -2333,6 +2475,7 @@
               "format": "uri"
             },
             "type": "array",
+            "maxItems": 100,
             "title": "Urls",
             "description": "Optional seed URLs; if empty the agent derives them via web search"
           },
@@ -2351,7 +2494,7 @@
           },
           "effort": {
             "$ref": "#/components/schemas/Effort",
-            "default": "medium"
+            "description": "Step budget; defaults to PAWGRAB_AGENT_DEFAULT_EFFORT"
           },
           "max_steps": {
             "anyOf": [
@@ -2377,6 +2520,7 @@
           },
           "timeout": {
             "type": "integer",
+            "maximum": 120000.0,
             "minimum": 1000.0,
             "title": "Timeout",
             "description": "Per-fetch timeout in ms",
@@ -3305,8 +3449,7 @@
         "required": [
           "error"
         ],
-        "title": "ErrorResponse",
-        "description": "Standard error response returned by all endpoints."
+        "title": "ErrorResponse"
       },
       "ExtractResponse": {
         "properties": {
@@ -3337,32 +3480,6 @@
             ],
             "title": "Data"
           },
-          "auto_schema": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Auto Schema"
-          },
-          "healed": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Healed"
-          },
           "error": {
             "anyOf": [
               {
@@ -3388,8 +3505,7 @@
           "llm",
           "css",
           "xpath",
-          "regex",
-          "table"
+          "regex"
         ],
         "title": "ExtractionStrategy"
       },
@@ -3987,6 +4103,7 @@
               "$ref": "#/components/schemas/PageAction"
             },
             "type": "array",
+            "maxItems": 100,
             "title": "Actions",
             "description": "Actions to run (mode=code)"
           },
@@ -4014,6 +4131,7 @@
           },
           "timeout": {
             "type": "integer",
+            "maximum": 120000.0,
             "minimum": 1000.0,
             "title": "Timeout",
             "default": 30000
@@ -4112,8 +4230,7 @@
           "failed",
           "cancelled"
         ],
-        "title": "JobStatus",
-        "description": "Status for async jobs (crawl, batch)."
+        "title": "JobStatus"
       },
       "MapRequest": {
         "properties": {
@@ -4395,6 +4512,18 @@
             "title": "Retry Count",
             "description": "Number of retry attempts needed to fetch the page",
             "default": 0
+          },
+          "content_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Source",
+            "description": "Set when content came from somewhere other than the page itself, e.g. 'crossref' for a blocked DOI page"
           }
         },
         "type": "object",
@@ -4533,6 +4662,14 @@
           "success": {
             "type": "boolean",
             "title": "Success"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "description": "Options that did not apply as asked"
           },
           "markdown": {
             "anyOf": [
@@ -5303,6 +5440,18 @@
             "type": "boolean",
             "title": "Enabled",
             "default": true
+          },
+          "last_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Job Id",
+            "description": "Crawl job started by the latest run"
           }
         },
         "type": "object",
@@ -5437,14 +5586,15 @@
           "monitor_ttl": {
             "anyOf": [
               {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 0.0
               },
               {
                 "type": "null"
               }
             ],
             "title": "Monitor Ttl",
-            "description": "Content monitor TTL in seconds"
+            "description": "Content monitor TTL in seconds (0 = keep forever)"
           },
           "citations": {
             "type": "boolean",
@@ -5537,6 +5687,12 @@
             ],
             "title": "Css Selector",
             "description": "CSS selector to scope content extraction to matching elements"
+          },
+          "only_main_content": {
+            "type": "boolean",
+            "title": "Only Main Content",
+            "description": "Return only the extracted main content (true) or the whole page minus scripts/styles (false)",
+            "default": true
           },
           "word_count_threshold": {
             "anyOf": [
@@ -6230,6 +6386,14 @@
             "title": "Unresponsive Engines",
             "description": "Engines that returned nothing"
           },
+          "served_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Served By",
+            "description": "Engines whose results were used"
+          },
           "timings": {
             "items": {
               "additionalProperties": true,
@@ -6306,6 +6470,9 @@
         "properties": {
           "url": {
             "type": "string",
+            "maxLength": 2083,
+            "minLength": 1,
+            "format": "uri",
             "title": "Url",
             "description": "URL to open and keep alive"
           },
@@ -6321,6 +6488,7 @@
           },
           "timeout": {
             "type": "integer",
+            "maximum": 120000.0,
             "minimum": 1000.0,
             "title": "Timeout",
             "default": 30000

@@ -1,38 +1,31 @@
 # Pawgrab SDKs
 
-All clients are generated from one source of truth — the FastAPI OpenAPI schema —
-so every endpoint (`scrape`, `crawl`, `agent`, `map`, `search`, `batch`, `interact`,
-`index`, …) appears in every language automatically.
+| Language | Folder | Install |
+|----------|--------|---------|
+| Python | [`python/`](python/) | `pip install ./sdk/python` |
+| TypeScript / Node | [`typescript/`](typescript/) | `cd sdk/typescript && npm install && npm run build`, then `npm install <path to sdk/typescript>` |
 
-## Languages
+Both are written by hand and cover scraping, crawls, batches, search, map and the agent; the Python one also has sessions
+and schedules. Both can wait for a crawl and collect every page of results.
 
-| Language | Package | Install |
-|----------|---------|---------|
-| Python | `pawgrab` | `pip install pawgrab` |
-| TypeScript / Node | `pawgrab` | `npm install pawgrab` |
-| Go | `github.com/jaywyawhare/Pawgrab/sdk/go` | `go get …/sdk/go` |
-| Rust | `pawgrab` | `cargo add pawgrab` |
-| Java | `dev.pawgrab:pawgrab` | Maven / Gradle |
-| Ruby | `pawgrab` | `gem install pawgrab` |
-| PHP | `pawgrab/pawgrab` | `composer require pawgrab/pawgrab` |
-| .NET | `Pawgrab` | `dotnet add package Pawgrab` |
-| Elixir | `pawgrab` | `{:pawgrab, "~> 0.1"}` |
+## Other languages
 
-## Regenerating
+`openapi.json` describes the whole native API, so
+[openapi-generator](https://openapi-generator.tech/docs/installation) can create a client for
+most languages. The script below does this for Python, TypeScript, Go, Rust, Java, Ruby, PHP,
+C# and Elixir and writes each one to `sdk/<language>/generated`. Generated clients are not
+kept in this repository.
 
 ```bash
-# dump the schema only
+# update the schema only
 python -m pawgrab.openapi > sdk/openapi.json
 
-# regenerate every SDK (needs openapi-generator-cli on PATH)
+# generate every client (needs openapi-generator-cli on PATH)
 ./sdk/generate.sh
 ```
 
-Each language dir keeps two parts:
+CI (`.github/workflows/sdks.yml`) fails when `openapi.json` is out of date, scrapes a page with
+the Python SDK and type-checks the TypeScript SDK.
 
-- `generated/` — the mechanical client (never hand-edited; overwritten by the script).
-- a thin idiomatic wrapper beside it that adds crawl-polling helpers and matches the
-  Python SDK's ergonomics.
-
-CI (`.github/workflows/sdks.yml`) regenerates on any API change and smoke-tests each
-SDK against a live container, so a drifting client fails the build.
+Existing code that uses the official Firecrawl SDK can also talk to Pawgrab: see
+[docs/firecrawl-compat.md](../docs/firecrawl-compat.md).

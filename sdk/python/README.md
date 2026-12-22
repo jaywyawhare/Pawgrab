@@ -1,21 +1,21 @@
 # Pawgrab Python SDK
 
-Official Python client for the [Pawgrab](https://github.com/your-repo/pawgrab) web scraping API.
+Python client for the [Pawgrab](https://github.com/jaywyawhare/Pawgrab) web scraping API.
 
 ## Installation
 
 ```bash
-pip install pawgrab-sdk
+git clone https://github.com/jaywyawhare/Pawgrab.git
+pip install ./Pawgrab/sdk/python
 ```
 
 ## Quick Start
 
 ```python
-from pawgrab_sdk import PawgrabClient, ScrapeOptions
+from pawgrab_sdk import AgentOptions, CrawlOptions, PawgrabClient, ScrapeOptions
 
 # Async usage
 async with PawgrabClient("http://localhost:8000", api_key="your-key") as client:
-    # Simple scrape
     result = await client.scrape("https://example.com")
     print(result.markdown)
 
@@ -29,20 +29,14 @@ async with PawgrabClient("http://localhost:8000", api_key="your-key") as client:
         ),
     )
 
-    # Extract structured data
-    from pawgrab_sdk import ExtractOptions
-
-    data = await client.extract(
-        "https://example.com",
-        ExtractOptions(
-            strategy="llm",
-            prompt="Extract all product names and prices",
-        ),
+    # Extract structured data (needs an LLM provider on the server)
+    answer = await client.agent(
+        "Extract all product names and prices",
+        AgentOptions(urls=["https://example.com"], effort="low"),
     )
+    print(answer.data, answer.sources)
 
     # Crawl a site
-    from pawgrab_sdk import CrawlOptions
-
     job = await client.crawl("https://example.com", CrawlOptions(max_pages=50))
     status = await client.wait_for_crawl(job.job_id)
 

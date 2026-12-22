@@ -1,7 +1,7 @@
 {
   "name": "pawgrab-sdk",
   "version": "0.1.0",
-  "description": "Pawgrab TypeScript SDK — official client for the Pawgrab web scraping API",
+  "description": "Pawgrab TypeScript SDK for the Pawgrab web scraping API",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": ["dist"],

@@ -1,12 +1,7 @@
-/**
- * Pawgrab TypeScript SDK — official client for the Pawgrab web scraping API.
- *
- * Zero dependencies (uses the global fetch available in Node 18+ and all
- * modern runtimes). Covers scrape, parse, crawl, search, extract, and map.
- */
+export type Format = "markdown" | "html" | "text" | "json" | "csv" | "xml";
 
 export interface ScrapeOptions {
-  formats?: Array<"markdown" | "html" | "text" | "json" | "csv" | "xml">;
+  formats?: Format[];
   wait_for_js?: boolean | null;
   timeout?: number;
   include_metadata?: boolean;
@@ -41,22 +36,33 @@ export interface ScrapeResponse {
 
 export interface ParseOptions {
   url?: string | null;
-  formats?: Array<"markdown" | "html" | "text" | "json" | "csv" | "xml">;
+  formats?: Format[];
   css_selector?: string | null;
   excluded_tags?: string[] | null;
   excluded_selector?: string | null;
 }
 
-export interface ExtractOptions {
-  prompt: string;
-  schema_hint?: Record<string, unknown> | null;
-  json_schema?: Record<string, unknown> | null;
-  auto_schema?: boolean;
+export interface AgentOptions {
+  urls?: string[];
+  schema?: Record<string, unknown> | null;
+  effort?: "low" | "medium" | "high";
+  max_steps?: number | null;
+  allowed_domains?: string[];
+  timeout?: number;
+}
+
+export interface AgentResponse {
+  success: boolean;
+  data?: Record<string, unknown> | null;
+  sources: string[];
+  steps: Array<Record<string, unknown>>;
+  total_tokens: number;
+  error?: string | null;
 }
 
 export interface SearchOptions {
   num_results?: number;
-  formats?: Array<"markdown" | "html" | "text" | "json" | "csv" | "xml">;
+  formats?: Format[];
   include_domains?: string[] | null;
   exclude_domains?: string[] | null;
   scrape?: boolean;
@@ -66,14 +72,71 @@ export interface SearchOptions {
 export interface CrawlOptions {
   max_pages?: number;
   max_depth?: number;
+  strategy?: "bfs" | "dfs" | "best_first";
   allowed_domains?: string[] | null;
-  formats?: Array<"markdown" | "html" | "text" | "json" | "csv" | "xml">;
+  blocked_domains?: string[] | null;
+  include_path_patterns?: string[] | null;
+  exclude_path_patterns?: string[] | null;
+  keywords?: string[] | null;
+  include_metadata?: boolean;
+  webhook_url?: string | null;
+  resume_job_id?: string | null;
+  formats?: Format[];
 }
 
 export interface CrawlJob {
   job_id: string;
   status: "queued" | "in_progress" | "completed" | "failed" | "cancelled";
+  url?: string;
+}
+
+export interface CrawlStatus extends CrawlJob, ResultPage<ScrapeResponse> {
+  pages_scraped: number;
+}
+
+export interface BatchScrapeOptions {
+  formats?: Format[];
+  include_metadata?: boolean;
+  wait_for_js?: boolean | null;
+  webhook_url?: string | null;
+}
+
+export interface BatchExtractOptions {
+  strategy?: "llm" | "css" | "xpath" | "regex";
+  prompt?: string | null;
+  json_schema?: Record<string, unknown> | null;
+  schema_hint?: Record<string, unknown> | null;
+  selectors?: Record<string, unknown> | null;
+  xpath_queries?: Record<string, string> | null;
+  patterns?: Record<string, string> | string | null;
+  webhook_url?: string | null;
+}
+
+export interface BatchJob {
+  job_id: string;
+  status: CrawlJob["status"];
   total_urls: number;
+}
+
+interface ResultPage<T> {
+  results: T[];
+  error?: string | null;
+  page: number;
+  total_results: number;
+  has_next: boolean;
+}
+
+export interface BatchStatus extends BatchJob, ResultPage<ScrapeResponse> {
+  urls_scraped: number;
+}
+
+export interface BatchExtractStatus extends BatchJob, ResultPage<Record<string, unknown>> {
+  urls_extracted: number;
+}
+
+export interface CancelResponse {
+  job_id: string;
+  status: string;
 }
 
 export class PawgrabError extends Error {
@@ -88,6 +151,11 @@ export class PawgrabError extends Error {
   }
 }
 
+/** Read PAWGRAB_API_KEY, if the runtime has a process environment. */
+function envApiKey(): string | undefined {
+  return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.PAWGRAB_API_KEY;
+}
+
 const DEFAULT_TIMEOUT_MS = 120_000;
 
 export class PawgrabClient {
@@ -96,10 +164,10 @@ export class PawgrabClient {
 
   constructor(baseUrl = "http://localhost:8000", apiKey: string | null = null) {
     this.baseUrl = baseUrl.replace(/\/$/, "");
-    this.apiKey = apiKey || process.env.PAWGRAB_API_KEY || null;
+    this.apiKey = apiKey || envApiKey() || null;
   }
 
-  private async request<T>(path: string, body?: unknown): Promise<T> {
+  private async request<T>(path: string, body?: unknown, method = body === undefined ? "GET" : "POST"): Promise<T> {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (this.apiKey) headers["Authorization"] = `Bearer ${this.apiKey}`;
 
@@ -108,7 +176,7 @@ export class PawgrabClient {
     let res: Response;
     try {
       res = await fetch(`${this.baseUrl}${path}`, {
-        method: body === undefined ? "GET" : "POST",
+        method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
@@ -118,7 +186,8 @@ export class PawgrabClient {
     }
 
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
+    const isUnhealthyReport = path === "/health" && "checks" in (data as object);
+    if (!res.ok && !isUnhealthyReport) {
       throw new PawgrabError(
         (data as { error?: string }).error ?? `Request failed (${res.status})`,
         res.status,
@@ -133,42 +202,81 @@ export class PawgrabClient {
   }
 
   async scrape(url: string, options: ScrapeOptions = {}): Promise<ScrapeResponse> {
-    return this.request("/v1/scrape", { url, ...options });
+    return this.request("/scrape", { url, ...options });
   }
 
   /** Run raw HTML through the extraction pipeline without fetching. */
   async parse(html: string, options: ParseOptions = {}): Promise<ScrapeResponse> {
-    return this.request("/v1/parse", { html, ...options });
+    return this.request("/parse", { html, ...options });
   }
 
   async crawl(url: string, options: CrawlOptions = {}): Promise<CrawlJob> {
-    return this.request("/v1/crawl", { url, ...options });
+    return this.request("/crawl", { url, ...options });
   }
 
-  async crawlStatus(jobId: string): Promise<CrawlJob & { results?: ScrapeResponse[] }> {
-    return this.request(`/v1/crawl/${encodeURIComponent(jobId)}`);
+  async crawlStatus(jobId: string, page = 1, limit = 50): Promise<CrawlStatus> {
+    return this.request(`/crawl/${encodeURIComponent(jobId)}?page=${page}&limit=${limit}`);
   }
 
-  /** Start a crawl and poll until it finishes. */
-  async crawlAndWait(url: string, options: CrawlOptions = {}, pollMs = 2000): Promise<CrawlJob & { results?: ScrapeResponse[] }> {
-    let job = await this.crawl(url, options);
-    while (job.status === "queued" || job.status === "in_progress") {
+  /** Ask a running crawl to stop. */
+  async cancelCrawl(jobId: string): Promise<CancelResponse> {
+    return this.request(`/crawl/${encodeURIComponent(jobId)}`, undefined, "DELETE");
+  }
+
+  /** Start a crawl, poll until it finishes, and return it with every page of results. */
+  async crawlAndWait(url: string, options: CrawlOptions = {}, pollMs = 2000): Promise<CrawlStatus> {
+    const { job_id } = await this.crawl(url, options);
+    let status = await this.crawlStatus(job_id);
+    while (status.status === "queued" || status.status === "in_progress") {
       await new Promise((r) => setTimeout(r, pollMs));
-      job = await this.crawlStatus(job.job_id);
+      status = await this.crawlStatus(job_id);
     }
-    return job;
+    const results = [...status.results];
+    for (let next = status; next.has_next; ) {
+      next = await this.crawlStatus(job_id, next.page + 1);
+      results.push(...next.results);
+    }
+    return { ...status, results };
+  }
+
+  async batchScrape(urls: string[], options: BatchScrapeOptions = {}): Promise<BatchJob> {
+    return this.request("/batch/scrape", { urls, ...options });
+  }
+
+  async batchStatus(jobId: string, page = 1, limit = 50): Promise<BatchStatus> {
+    return this.request(`/batch/${encodeURIComponent(jobId)}?page=${page}&limit=${limit}`);
+  }
+
+  /** Ask a running batch scrape to stop; finished results are kept. */
+  async cancelBatch(jobId: string): Promise<CancelResponse> {
+    return this.request(`/batch/${encodeURIComponent(jobId)}`, undefined, "DELETE");
+  }
+
+  /** Start a batch extraction; its strategy needs prompt (llm), selectors (css), xpath_queries (xpath) or patterns (regex). */
+  async batchExtract(urls: string[], options: BatchExtractOptions): Promise<BatchJob> {
+    return this.request("/batch/extract", { urls, ...options });
+  }
+
+  async batchExtractStatus(jobId: string, page = 1, limit = 50): Promise<BatchExtractStatus> {
+    return this.request(`/batch/extract/${encodeURIComponent(jobId)}?page=${page}&limit=${limit}`);
+  }
+
+  /** Ask a running batch extraction to stop; finished results are kept. */
+  async cancelBatchExtract(jobId: string): Promise<CancelResponse> {
+    return this.request(`/batch/extract/${encodeURIComponent(jobId)}`, undefined, "DELETE");
   }
 
   async search(query: string, options: SearchOptions = {}): Promise<Record<string, unknown>> {
-    return this.request("/v1/search", { query, ...options });
+    return this.request("/search", { query, ...options });
   }
 
-  async extract(url: string, options: ExtractOptions): Promise<Record<string, unknown>> {
-    return this.request("/v1/extract", { url, ...options });
+  /** Navigate and search until the prompt (and optional JSON schema) is satisfied. */
+  async agent(prompt: string, options: AgentOptions = {}): Promise<AgentResponse> {
+    return this.request("/agent", { prompt, ...options });
   }
 
   async map(url: string, options: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-    return this.request("/v1/map", { url, ...options });
+    return this.request("/map", { url, ...options });
   }
 }
 
