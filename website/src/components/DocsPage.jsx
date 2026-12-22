@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useParams } from 'react-router-dom'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
-import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import rehypeRaw from 'rehype-raw'
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
+import { codeTheme } from '../codeTheme'
+import CopyButton from './CopyButton'
 
 const sanitizeSchema = {
   ...defaultSchema,
@@ -17,18 +18,6 @@ const sanitizeSchema = {
 }
 
 const mdCache = new Map()
-
-const codeTheme = {
-  ...oneDark,
-  'pre[class*="language-"]': {
-    ...oneDark['pre[class*="language-"]'],
-    background: 'transparent',
-  },
-  'code[class*="language-"]': {
-    ...oneDark['code[class*="language-"]'],
-    background: 'transparent',
-  },
-}
 
 const DOC_SECTIONS = [
   {
@@ -44,12 +33,18 @@ const DOC_SECTIONS = [
       { slug: 'scraping', label: 'Scraping' },
       { slug: 'crawling', label: 'Crawling' },
       { slug: 'extraction', label: 'Extraction' },
+      { slug: 'agent', label: 'Agent' },
+      { slug: 'interact', label: 'Live Interact' },
+      { slug: 'index-search', label: 'Content Index' },
+      { slug: 'anti-bot', label: 'Anti-Bot' },
     ],
   },
   {
     title: 'API Reference',
     items: [
       { slug: 'api', label: 'API Endpoints' },
+      { slug: 'firecrawl-compat', label: 'Firecrawl Compatibility' },
+      { slug: 'mcp', label: 'MCP Server' },
       { slug: 'cli', label: 'CLI' },
     ],
   },
@@ -63,12 +58,25 @@ const DOC_SECTIONS = [
     title: 'Advanced',
     items: [
       { slug: 'architecture', label: 'Architecture' },
+      { slug: 'reliability', label: 'Reliability' },
       { slug: 'deployment', label: 'Deployment' },
     ],
   },
 ]
 
 const ALL_DOCS = DOC_SECTIONS.flatMap((s) => s.items)
+
+function mkdocsToMarkdown(text) {
+  return text
+    .replace(/^---[\s\S]*?---\n*/, '')
+    .replace(/\{ \.md-button[^}]*\}/g, '')
+    .replace(/^ {4}---\n/gm, '')
+    .replace(
+      /^(?:===|!!!) "?(\w[^"\n]*)"?\n((?:\n| {4}.*\n?)+)/gm,
+      (_, title, body) =>
+        `**${title[0].toUpperCase()}${title.slice(1)}**\n\n${body.replace(/^ {4}/gm, '')}`,
+    )
+}
 
 function generateId(text) {
   return text
@@ -79,33 +87,10 @@ function generateId(text) {
     .trim()
 }
 
-function CopyButton({ text }) {
-  const [copied, setCopied] = useState(false)
-  const handleCopy = () => {
-    navigator.clipboard.writeText(text)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
-  return (
-    <button className="docs-copy-btn" onClick={handleCopy} aria-label="Copy code">
-      {copied ? (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-          <polyline points="20 6 9 17 4 12" />
-        </svg>
-      ) : (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-          <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-        </svg>
-      )}
-    </button>
-  )
-}
-
 export default function DocsPage() {
   const { slug } = useParams()
   const activeSlug = slug || 'index'
-  const navigate = useNavigate()
+  const { hash } = useLocation()
   const [content, setContent] = useState('')
   const [loading, setLoading] = useState(true)
   const [toc, setToc] = useState([])
@@ -117,13 +102,16 @@ export default function DocsPage() {
     setSidebarOpen(false)
     const base = import.meta.env.BASE_URL || '/'
 
-    if (mdCache.has(activeSlug)) {
-      const { stripped, headings } = mdCache.get(activeSlug)
+    const show = ({ stripped, headings }) => {
       setContent(stripped)
       setToc(headings)
       setLoading(false)
       if (contentRef.current) contentRef.current.scrollTo(0, 0)
       window.scrollTo(0, 0)
+    }
+
+    if (mdCache.has(activeSlug)) {
+      show(mdCache.get(activeSlug))
       return
     }
 
@@ -134,7 +122,7 @@ export default function DocsPage() {
         return res.text()
       })
       .then((text) => {
-        const stripped = text.replace(/^---[\s\S]*?---\n*/, '')
+        const stripped = mkdocsToMarkdown(text)
         const headings = []
         const regex = /^#{2,3}\s+(.+)$/gm
         let match
@@ -144,12 +132,7 @@ export default function DocsPage() {
         }
 
         mdCache.set(activeSlug, { stripped, headings })
-        setContent(stripped)
-        setToc(headings)
-        setLoading(false)
-
-        if (contentRef.current) contentRef.current.scrollTo(0, 0)
-        window.scrollTo(0, 0)
+        show({ stripped, headings })
       })
       .catch(() => {
         setContent('# Page Not Found\n\nThe requested documentation page could not be found.')
@@ -157,6 +140,10 @@ export default function DocsPage() {
         setLoading(false)
       })
   }, [activeSlug])
+
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView()
+  }, [hash, content])
 
   useEffect(() => {
     if (!contentRef.current || toc.length === 0) return
@@ -181,18 +168,6 @@ export default function DocsPage() {
 
   const currentSection = DOC_SECTIONS.find((s) => s.items.some((i) => i.slug === activeSlug))
   const currentDoc = ALL_DOCS.find((d) => d.slug === activeSlug)
-
-  const handleLinkClick = useCallback(
-    (href) => {
-      if (href.endsWith('.md')) {
-        const docSlug = href.replace(/\.md$/, '').replace(/^\.\//, '')
-        navigate(`/docs/${docSlug}`)
-        return true
-      }
-      return false
-    },
-    [navigate]
-  )
 
   return (
     <div className="docs">
@@ -256,14 +231,8 @@ export default function DocsPage() {
               remarkPlugins={[remarkGfm]}
               rehypePlugins={[rehypeRaw, [rehypeSanitize, sanitizeSchema]]}
               components={{
-                h2: ({ children }) => {
-                  const id = generateId(String(children))
-                  return <h2 id={id}>{children}</h2>
-                },
-                h3: ({ children }) => {
-                  const id = generateId(String(children))
-                  return <h3 id={id}>{children}</h3>
-                },
+                h2: ({ children }) => <h2 id={generateId(String(children))}>{children}</h2>,
+                h3: ({ children }) => <h3 id={generateId(String(children))}>{children}</h3>,
                 code: ({ inline, className, children, ...props }) => {
                   const match = /language-(\w+)/.exec(className || '')
                   const codeStr = String(children).replace(/\n$/, '')
@@ -272,7 +241,7 @@ export default function DocsPage() {
                       <div className="docs__code-block">
                         <div className="docs__code-header">
                           <span className="docs__code-lang">{match[1]}</span>
-                          <CopyButton text={codeStr} />
+                          <CopyButton className="docs-copy-btn" text={codeStr} />
                         </div>
                         <SyntaxHighlighter
                           style={codeTheme}
@@ -295,11 +264,9 @@ export default function DocsPage() {
                   return <code className="docs__inline-code" {...props}>{children}</code>
                 },
                 a: ({ href, children, ...props }) => {
-                  if (href && href.endsWith('.md')) {
-                    const docSlug = href.replace(/\.md$/, '').replace(/^\.\//, '')
-                    return <Link to={`/docs/${docSlug}`}>{children}</Link>
-                  }
-                  if (href && (href.startsWith('http://') || href.startsWith('https://'))) {
+                  const doc = /^(?:\.\/)?([\w-]+)\.md(#.*)?$/.exec(href || '')
+                  if (doc) return <Link to={`/docs/${doc[1]}${doc[2] || ''}`}>{children}</Link>
+                  if (/^https?:\/\//.test(href || '')) {
                     return <a href={href} target="_blank" rel="noopener noreferrer" {...props}>{children}</a>
                   }
                   return <a href={href} {...props}>{children}</a>

@@ -1,17 +1,9 @@
 import { Link } from 'react-router-dom'
+import CenteredPage from './CenteredPage'
 
 export default function NotFound() {
   return (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      justifyContent: 'center',
-      minHeight: 'calc(100vh - var(--navbar-height) - 100px)',
-      padding: '2rem',
-      textAlign: 'center',
-      marginTop: 'var(--navbar-height)',
-    }}>
+    <CenteredPage>
       <h1 style={{
         fontFamily: 'var(--font-display)',
         fontSize: 'clamp(3rem, 8vw, 5rem)',
@@ -47,6 +39,6 @@ export default function NotFound() {
       >
         Go Home
       </Link>
-    </div>
+    </CenteredPage>
   )
 }

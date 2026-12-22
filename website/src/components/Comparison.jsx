@@ -7,20 +7,20 @@ gsap.registerPlugin(ScrollTrigger)
 const numbers = [
   { value: '6', label: 'Output Formats' },
   { value: '12+', label: 'API Endpoints' },
-  { value: '80+', label: 'Config Options' },
+  { value: '100+', label: 'Config Options' },
   { value: '10+', label: 'Anti-Bot Bypasses' },
   { value: '3', label: 'Crawl Strategies' },
 ]
 
 const tools = [
-  { name: 'Playwright*', single: 101, multi: 887, type: 'baseline' },
-  { name: 'Pawgrab', single: 504, multi: 1646, type: 'highlight' },
-  { name: 'requests + BS4', single: 1138, multi: 3497, type: 'normal' },
-  { name: 'httpx + BS4', single: 1233, multi: 3129, type: 'normal' },
-  { name: 'Scrapy', single: 1327, multi: 3238, type: 'normal' },
-  { name: 'trafilatura', single: 1344, multi: 5221, type: 'normal' },
-  { name: 'Crawl4AI', single: 2575, multi: 10586, type: 'normal' },
-  { name: 'Selenium', single: 3534, multi: 8089, type: 'normal' },
+  { name: 'Playwright*', single: 101, multi: 887 },
+  { name: 'Pawgrab', single: 504, multi: 1646, highlight: true },
+  { name: 'requests + BS4', single: 1138, multi: 3497 },
+  { name: 'httpx + BS4', single: 1233, multi: 3129 },
+  { name: 'Scrapy', single: 1327, multi: 3238 },
+  { name: 'trafilatura', single: 1344, multi: 5221 },
+  { name: 'Crawl4AI', single: 2575, multi: 10586 },
+  { name: 'Selenium', single: 3534, multi: 8089 },
 ]
 
 const maxMs = Math.max(...tools.flatMap(t => [t.single, t.multi]))
@@ -32,7 +32,7 @@ function formatMs(ms) {
 function ToolRow({ tool, index }) {
   const singlePct = (tool.single / maxMs) * 100
   const multiPct = (tool.multi / maxMs) * 100
-  const hl = tool.type === 'highlight'
+  const hl = tool.highlight
 
   return (
     <div className={`bench__row${hl ? ' bench__row--hl' : ''}`}>
@@ -95,7 +95,7 @@ export default function Comparison() {
           </p>
         </div>
 
-        <div className="perf__numbers">
+        <div className="perf__numbers" id="performance">
           {numbers.map((n, i) => (
             <div className="numbers__item" key={i}>
               <div className="numbers__value">{n.value}</div>

@@ -32,8 +32,8 @@ const features = [
   },
   {
     title: 'LLM Extraction',
-    desc: 'Extract structured data using OpenAI with JSON schema enforcement. Or use CSS selectors, XPath, and regex for zero-cost extraction.',
-    tags: ['OpenAI', 'CSS/XPath', 'Schema'],
+    desc: 'Describe the data you want and the agent finds it, with JSON schema enforcement. Or use CSS selectors, XPath, and regex for zero-cost extraction.',
+    tags: ['Agent', 'CSS/XPath', 'Schema'],
     link: '/docs/extraction',
   },
   {
@@ -50,7 +50,7 @@ const features = [
   },
   {
     title: 'robots.txt Compliant',
-    desc: 'Automatic robots.txt checking with 1-hour cache. Respects crawl rules by default. Override per-request when needed.',
+    desc: 'Automatic robots.txt checking with 1-hour cache. Respects crawl rules by default. One setting turns it off.',
     tags: ['Auto-Cache', 'Respectful'],
     link: '/docs/configuration',
   },
@@ -71,11 +71,6 @@ export default function Features() {
     if (!el) return
 
     const ctx = gsap.context(() => {
-      gsap.fromTo('.section-header-feat',
-        { y: 24, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.6, ease: 'power2.out',
-          scrollTrigger: { trigger: el, start: 'top 85%' } }
-      )
       gsap.fromTo(el.querySelectorAll('.features__card'),
         { y: 30, opacity: 0 },
         { y: 0, opacity: 1, duration: 0.5, stagger: 0.04, ease: 'power2.out',

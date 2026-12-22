@@ -1,6 +1,18 @@
 import { useEffect, useRef } from 'react'
 import * as THREE from 'three'
 
+const pickRandom = (items) => items[Math.floor(Math.random() * items.length)]
+
+const SURFACE_VERTEX_SHADER = `
+  varying vec3 vNorm;
+  varying vec3 vWorldPos;
+  void main() {
+    vNorm = normalize(normalMatrix * normal);
+    vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`
+
 export function useWebGraph() {
   const canvasRef = useRef(null)
 
@@ -22,7 +34,6 @@ export function useWebGraph() {
 
     const COL_ACCENT = new THREE.Color(0xF54E00)
     const COL_SECONDARY = new THREE.Color(0xF7A501)
-    const COL_DIM = new THREE.Color(0x332820)
     const COL_GLOW = new THREE.Color(0xFF6B2C)
 
     const NODE_COUNT = 40
@@ -42,6 +53,7 @@ export function useWebGraph() {
 
     nodes.push({ pos: new THREE.Vector3(0, 0, 0), size: 0.3, importance: 1.0, phase: 0 })
 
+    const hubIndex = nodes.length - 1
     const edges = []
     const MAX_EDGE_DIST = 8
     for (let i = 0; i < nodes.length; i++) {
@@ -53,7 +65,7 @@ export function useWebGraph() {
         }
       }
       connections.sort((a, b) => a.d - b.d)
-      const maxConn = i === nodes.length - 1 ? 8 : 3
+      const maxConn = i === hubIndex ? 8 : 3
       for (let k = 0; k < Math.min(maxConn, connections.length); k++) {
         edges.push([i, connections[k].j])
       }
@@ -66,15 +78,7 @@ export function useWebGraph() {
         uAccent: { value: COL_ACCENT },
         uGlow: { value: COL_GLOW },
       },
-      vertexShader: `
-        varying vec3 vNorm;
-        varying vec3 vWorldPos;
-        void main() {
-          vNorm = normalize(normalMatrix * normal);
-          vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: SURFACE_VERTEX_SHADER,
       fragmentShader: `
         varying vec3 vNorm;
         varying vec3 vWorldPos;
@@ -149,15 +153,7 @@ export function useWebGraph() {
         uTime: { value: 0 },
         uCamPos: { value: new THREE.Vector3() },
       },
-      vertexShader: `
-        varying vec3 vNorm;
-        varying vec3 vWorldPos;
-        void main() {
-          vNorm = normalize(normalMatrix * normal);
-          vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
+      vertexShader: SURFACE_VERTEX_SHADER,
       fragmentShader: `
         varying vec3 vNorm;
         varying vec3 vWorldPos;
@@ -188,7 +184,7 @@ export function useWebGraph() {
 
     const crawlPath = []
     const visited = new Set()
-    let current = nodes.length - 1 // start at hub
+    let current = hubIndex
     for (let step = 0; step < 200; step++) {
       crawlPath.push(nodes[current].pos.clone())
       visited.add(current)
@@ -198,9 +194,9 @@ export function useWebGraph() {
       if (neighbors.length === 0) break
       const unvisited = neighbors.filter((n) => !visited.has(n))
       if (unvisited.length > 0) {
-        current = unvisited[Math.floor(Math.random() * unvisited.length)]
+        current = pickRandom(unvisited)
       } else {
-        current = neighbors[Math.floor(Math.random() * neighbors.length)]
+        current = pickRandom(neighbors)
         visited.clear()
       }
     }
@@ -293,8 +289,7 @@ export function useWebGraph() {
     const PULSE_COUNT = 30
     const pulses = []
     for (let i = 0; i < PULSE_COUNT; i++) {
-      const edgeIdx = Math.floor(Math.random() * edges.length)
-      const [a, b] = edges[edgeIdx]
+      const [a, b] = pickRandom(edges)
       const pulseMesh = new THREE.Mesh(
         new THREE.SphereGeometry(0.05, 8, 8),
         new THREE.MeshBasicMaterial({ color: COL_SECONDARY, transparent: true, opacity: 0.6 })
@@ -306,7 +301,6 @@ export function useWebGraph() {
         to: nodes[b].pos,
         t: Math.random(),
         speed: 0.2 + Math.random() * 0.4,
-        edgeIdx,
       })
     }
 
@@ -372,8 +366,7 @@ export function useWebGraph() {
         p.t += p.speed * 0.008
         if (p.t > 1) {
           p.t = 0
-          const edgeIdx = Math.floor(Math.random() * edges.length)
-          const [a, b] = edges[edgeIdx]
+          const [a, b] = pickRandom(edges)
           p.from = nodes[a].pos
           p.to = nodes[b].pos
         }
