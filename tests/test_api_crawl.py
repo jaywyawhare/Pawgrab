@@ -1,24 +1,25 @@
 from unittest.mock import AsyncMock, patch
 
+import pytest
 
-async def test_crawl_missing_url(client):
-    resp = await client.post("/crawl", json={})
-    assert resp.status_code == 422
+from pawgrab.models.crawl import CrawlResponse, CrawlStatus
 
 
-async def test_crawl_invalid_url(client):
-    resp = await client.post("/crawl", json={"url": "not-a-url"})
-    assert resp.status_code == 422
+def _queue(**pool):
+    return patch.multiple(
+        "pawgrab.api.crawl",
+        create_job=AsyncMock(return_value="abcdef123456"),
+        get_arq_pool=AsyncMock(**(pool or {"return_value": AsyncMock()})),
+    )
+
+
+@pytest.mark.parametrize("body", [{}, {"url": "not-a-url"}], ids=["missing_url", "invalid_url"])
+async def test_crawl_refuses_bad_input(client, body):
+    assert (await client.post("/crawl", json=body)).status_code == 422
 
 
 async def test_crawl_creates_job(client):
-    with (
-        patch("pawgrab.api.crawl.create_job", new_callable=AsyncMock, return_value="abcdef123456"),
-        patch("pawgrab.api.crawl.get_arq_pool", new_callable=AsyncMock) as mock_pool,
-    ):
-        pool = AsyncMock()
-        pool.enqueue_job = AsyncMock()
-        mock_pool.return_value = pool
+    with _queue():
         resp = await client.post("/crawl", json={"url": "https://example.com"})
 
     assert resp.status_code == 202
@@ -28,27 +29,22 @@ async def test_crawl_creates_job(client):
     assert "example.com" in data["url"]
 
 
-async def test_crawl_with_options(client):
-    with (
-        patch("pawgrab.api.crawl.create_job", new_callable=AsyncMock, return_value="abc123def456"),
-        patch("pawgrab.api.crawl.get_arq_pool", new_callable=AsyncMock) as mock_pool,
-    ):
-        pool = AsyncMock()
-        pool.enqueue_job = AsyncMock()
-        mock_pool.return_value = pool
-        resp = await client.post(
-            "/crawl",
-            json={"url": "https://example.com", "max_pages": 50, "max_depth": 5, "strategy": "dfs"},
-        )
-
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"max_pages": 50, "max_depth": 5, "strategy": "dfs"},
+        {"allowed_domains": ["example.com"], "blocked_domains": ["ads.example.com"]},
+    ],
+    ids=["limits", "domain_filters"],
+)
+async def test_crawl_accepts_options(client, options):
+    with _queue():
+        resp = await client.post("/crawl", json={"url": "https://example.com", **options})
     assert resp.status_code == 202
 
 
 async def test_crawl_queue_unavailable(client):
-    with (
-        patch("pawgrab.api.crawl.create_job", new_callable=AsyncMock, return_value="abcdef123456"),
-        patch("pawgrab.api.crawl.get_arq_pool", new_callable=AsyncMock, side_effect=Exception("Redis down")),
-    ):
+    with _queue(side_effect=Exception("Redis down")):
         resp = await client.post("/crawl", json={"url": "https://example.com"})
 
     assert resp.status_code == 503
@@ -69,8 +65,6 @@ async def test_crawl_status_not_found(client):
 
 
 async def test_crawl_status_found(client):
-    from pawgrab.models.crawl import CrawlResponse, CrawlStatus
-
     job = CrawlResponse(
         job_id="abcdef123456",
         status=CrawlStatus.IN_PROGRESS,
@@ -86,21 +80,8 @@ async def test_crawl_status_found(client):
     assert data["status"] == "in_progress"
 
 
-async def test_crawl_with_domain_filters(client):
-    with (
-        patch("pawgrab.api.crawl.create_job", new_callable=AsyncMock, return_value="abc123456789"),
-        patch("pawgrab.api.crawl.get_arq_pool", new_callable=AsyncMock) as mock_pool,
-    ):
-        pool = AsyncMock()
-        pool.enqueue_job = AsyncMock()
-        mock_pool.return_value = pool
-        resp = await client.post(
-            "/crawl",
-            json={
-                "url": "https://example.com",
-                "allowed_domains": ["example.com"],
-                "blocked_domains": ["ads.example.com"],
-            },
-        )
-
-    assert resp.status_code == 202
+async def test_invalid_path_pattern_is_refused_up_front(client):
+    """The worker compiles these before its error handling starts, so a bad one left the job queued forever."""
+    resp = await client.post("/crawl", json={"url": "https://example.com", "exclude_path_patterns": ["*admin"]})
+    assert resp.status_code == 422
+    assert "regular expression" in resp.json()["details"]

@@ -1,5 +1,7 @@
 from unittest.mock import AsyncMock, patch
 
+from pawgrab.engine.analytics import usage_tracker
+
 
 async def test_prometheus_metrics(client):
     resp = await client.get("/metrics")
@@ -16,7 +18,7 @@ async def test_json_metrics(client):
     assert "scrape" in data
     assert "extract" in data
     assert "crawl" in data
-    assert "browser_sessions" in data
+    assert "fetch_tiers" in data
     scrape = data["scrape"]
     assert "total" in scrape
     assert "success" in scrape
@@ -40,8 +42,6 @@ async def test_usage_summary(client):
 
 
 async def test_client_usage(client):
-    from pawgrab.engine.analytics import usage_tracker
-
     usage_tracker.record_request("anonymous", "/scrape", response_size=512)
     resp = await client.get("/usage/anonymous")
     assert resp.status_code == 200
@@ -57,6 +57,5 @@ async def test_client_usage_other_key_forbidden(client):
 
 
 async def test_unknown_client_usage(client):
-
     resp = await client.get("/usage/nonexistent_client_xyz")
     assert resp.status_code == 403

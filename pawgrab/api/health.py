@@ -1,46 +1,49 @@
-"""Health check endpoints."""
-
 import asyncio
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
+from pawgrab import dependencies
 from pawgrab._version import __version__
+from pawgrab.config import settings
+from pawgrab.engine.diagnostics import run_diagnostics
+from pawgrab.engine.dispatcher import _get_memory_percent
+from pawgrab.queue import manager
 
 router = APIRouter(tags=["Health"])
 
 
-@router.get("/health")
-async def health():
-    """Returns status (ok/degraded/unhealthy) with per-component checks."""
+def _redis_expected() -> bool:
+    """Whether the operator set a Redis URL."""
+    return bool(settings.redis_url) and "redis_url" in settings.model_fields_set
+
+
+@router.get("/health", responses={503: {"description": "Unhealthy: the configured Redis is unreachable"}})
+async def health(response: Response):
+    """Returns status (ok/degraded/unhealthy) with per-component checks; unhealthy is a 503."""
     checks: dict[str, str] = {"api": "ok"}
 
     try:
-        from pawgrab.queue.manager import get_redis
-
-        redis = await get_redis()
+        redis = await manager.get_redis()
         await asyncio.wait_for(redis.ping(), timeout=3.0)
         checks["redis"] = "ok"
     except Exception:
         checks["redis"] = "unavailable"
 
     try:
-        from pawgrab.dependencies import get_browser_pool
-
-        await get_browser_pool()
+        await dependencies.get_browser_pool()
         checks["browser_pool"] = "ok"
     except Exception:
         checks["browser_pool"] = "unavailable"
 
     try:
-        from pawgrab.engine.dispatcher import _get_memory_percent
-
         checks["memory"] = f"{round(_get_memory_percent(), 1)}%"
     except Exception:
         checks["memory"] = "unknown"
 
-    if checks["redis"] != "ok":
+    if checks["redis"] != "ok" and _redis_expected():
         status = "unhealthy"
-    elif checks["browser_pool"] != "ok":
+        response.status_code = 503
+    elif checks["redis"] != "ok" or checks["browser_pool"] != "ok":
         status = "degraded"
     else:
         status = "ok"
@@ -57,6 +60,4 @@ async def status():
 @router.get("/health/capabilities")
 async def capabilities():
     """Per-capability readiness (llm, captcha, proxies, search, storage, browser, fetch)."""
-    from pawgrab.engine.diagnostics import run_diagnostics
-
     return run_diagnostics()

@@ -1,10 +1,3 @@
-"""Tests for the extraction benchmark harness.
-
-The scoring tests are pure-Python and always run. The end-to-end extraction
-test is skipped automatically when pawgrab's heavier extraction dependencies
-(readability, trafilatura, bs4, structlog) aren't installed.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -31,7 +24,6 @@ def test_score_perfect_match_is_one():
 
 
 def test_score_leaked_boilerplate_lowers_precision():
-
     s = score_tokens("article body home login privacy contact", "article body")
     assert s.recall == 1.0
     assert s.precision < 1.0
@@ -59,14 +51,7 @@ def test_dataset_cases_load_and_have_content():
 
 
 def test_end_to_end_extraction_does_not_collapse():
-    """Regression gate: guards against the extractor returning nothing.
-
-    A modest floor rather than a tight target — the adversarial fixtures
-    (comments-heavy, promo-in-article) are *designed* to leak boilerplate and
-    score low. Use ``python -m benchmarks.run`` to track the real per-case
-    precision/recall and drive quality work; this test only fails if extraction
-    catastrophically breaks.
-    """
+    """A modest floor that only catches an extractor returning nothing."""
     pytest.importorskip("readability")
     pytest.importorskip("trafilatura")
     pytest.importorskip("bs4")
@@ -78,8 +63,6 @@ def test_end_to_end_extraction_does_not_collapse():
         assert score.recall >= 0.8, f"{name} dropped main content: {score.as_dict()}"
     assert mean_f1(scores) >= 0.5, {name: score.as_dict() for name, score, _ in results}
 
-
-# --- Anti-bot stealth harness: offline judge tests (no network) ---
 
 _TLS_BROWSER = '{"user_agent": "Mozilla/5.0 (Macintosh) Safari/605.1.15", "tls": {"ja3": "771,4865-4866", "ja3_hash": "abc123", "ja4": "t13d"}}'
 _TLS_BOT = '{"user_agent": "python-requests/2.31", "tls": {"ja3": "771,4865"}}'
@@ -114,7 +97,7 @@ def test_judge_sannysoft_counts_pass_fail_cells():
     j = judge_sannysoft(html)
     assert j.metrics == {"passed": 3, "failed": 1}
     assert j.score == 0.75
-    assert j.ok is False  # below the 0.85 threshold
+    assert j.ok is False
 
 
 def test_judge_sannysoft_all_passed_is_ok():

@@ -1,5 +1,3 @@
-"""Tests for the /search endpoint."""
-
 from unittest.mock import AsyncMock, patch
 
 from pawgrab.models.scrape import ScrapeResponse
@@ -61,7 +59,6 @@ async def test_search_with_results(client):
 
 
 async def test_search_scrape_false_returns_serp_only(client):
-    """scrape=false returns ranked SERP metadata without fetching pages."""
     with (
         patch("pawgrab.api.search.run_search", new_callable=AsyncMock) as mock_search,
         patch("pawgrab.api.search.scrape_url", new_callable=AsyncMock) as mock_scrape,
@@ -113,3 +110,29 @@ async def test_search_query_too_long(client):
 async def test_search_invalid_time_range_rejected(client):
     resp = await client.post("/search", json={"query": "test", "time_range": "decade"})
     assert resp.status_code == 422
+
+
+async def test_search_scrapes_through_the_proxy_pool(client):
+    serp = _envelope(["https://example.com/a"])
+    proxies = object()
+    with (
+        patch("pawgrab.api.search.run_search", new_callable=AsyncMock, return_value=serp),
+        patch("pawgrab.api.search.scrape_url", new_callable=AsyncMock, side_effect=RuntimeError("x")) as scrape,
+        patch("pawgrab.api.search.try_proxy_pool", new_callable=AsyncMock, return_value=proxies),
+    ):
+        await client.post("/search", json={"query": "otters"})
+    assert scrape.call_args.kwargs["proxy_pool"] is proxies
+
+
+async def test_prefer_index_does_not_drop_requested_formats(client):
+    """The index holds markdown only, so asking for html must still fetch the page."""
+    serp = _envelope(["https://example.com/a"])
+    with (
+        patch("pawgrab.api.search.run_search", new_callable=AsyncMock, return_value=serp),
+        patch("pawgrab.engine.index.get", new_callable=AsyncMock, return_value={"markdown": "cached"}),
+        patch("pawgrab.api.search.scrape_url", new_callable=AsyncMock, side_effect=RuntimeError("x")) as scrape,
+    ):
+        await client.post("/search", json={"query": "otters", "prefer_index": True, "formats": ["html"]})
+        assert scrape.await_count == 1
+        await client.post("/search", json={"query": "otters", "prefer_index": True})
+        assert scrape.await_count == 1

@@ -1,8 +1,7 @@
-"""POST /scrape endpoint."""
-
 import structlog
 from fastapi import APIRouter
 
+from pawgrab.ai.extractor import enrich_scrape
 from pawgrab.dependencies import try_browser_pool, try_proxy_pool
 from pawgrab.engine.scrape_service import scrape_url
 from pawgrab.exceptions import ErrorCode, PawgrabError
@@ -15,9 +14,7 @@ router = APIRouter(tags=["Scrape"])
 
 
 async def _enrich(response: ScrapeResponse, req: ScrapeRequest) -> None:
-    """Attach summary/answer/highlights; a missing provider degrades to a warning."""
-    from pawgrab.ai.extractor import enrich_scrape
-
+    """Add the requested LLM fields to a response, or a warning if that fails."""
     try:
         enriched = await enrich_scrape(
             response.markdown or response.text or "",
@@ -51,7 +48,6 @@ async def _enrich(response: ScrapeResponse, req: ScrapeRequest) -> None:
 async def scrape(req: ScrapeRequest):
     """Scrape a single URL and return content in the requested formats."""
     url = str(req.url)
-    warnings: list[str] = []
     pool = await try_browser_pool()
     proxy_pool = await try_proxy_pool()
 
@@ -59,11 +55,8 @@ async def scrape(req: ScrapeRequest):
         raise PawgrabError(
             status_code=503,
             code=ErrorCode.BROWSER_UNAVAILABLE,
-            message="Browser pool unavailable — screenshot, PDF, and actions require a running browser",
+            message="Browser pool unavailable: screenshot, PDF, and actions require a running browser",
         )
-
-    if pool is None and req.wait_for_js is not False:
-        warnings.append("Browser pool unavailable — running without JS rendering")
 
     try:
         response = await scrape_url(
@@ -74,23 +67,15 @@ async def scrape(req: ScrapeRequest):
             browser_pool=pool,
             proxy_pool=proxy_pool,
         )
-        if warnings:
-            response.warnings = warnings + response.warnings
+        if pool is None and req.wait_for_js is not False:
+            response.warnings.insert(0, "Browser pool unavailable: running without JS rendering")
         if req.summary or req.question or req.highlights:
             await _enrich(response, req)
         return response
     except SSRFError:
-        raise PawgrabError(
-            status_code=400,
-            code=ErrorCode.VALIDATION_ERROR,
-            message="URL blocked: target resolves to a private/internal address",
-        ) from None
+        raise PawgrabError.private_url() from None
     except PermissionError:
-        raise PawgrabError(
-            status_code=403,
-            code=ErrorCode.ROBOTS_BLOCKED,
-            message="Blocked by robots.txt",
-        ) from None
+        raise PawgrabError.robots_blocked() from None
     except TimeoutError:
         raise PawgrabError.timeout(req.timeout) from None
     except Exception as exc:

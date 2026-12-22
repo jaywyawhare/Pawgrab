@@ -1,5 +1,3 @@
-"""Proxy pool management endpoints."""
-
 from fastapi import APIRouter
 
 from pawgrab.dependencies import get_proxy_pool

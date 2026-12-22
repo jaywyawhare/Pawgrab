@@ -1,11 +1,16 @@
-"""Tests for /parse, search domain scoping, LLM enrichment, and selector healing."""
-
 import asyncio
 from unittest.mock import AsyncMock, patch
 
+import pawgrab.ai.extractor as mod
 from pawgrab.ai.extractor import enrich_scrape
 from pawgrab.api.search import _filter_domains, _host_matches_domain
+from pawgrab.config import settings
+from pawgrab.engine import fetcher
+from pawgrab.engine import scrape_service as ss
+from pawgrab.engine.antibot import ChallengeDetection
 from pawgrab.engine.cleaner import extract_content
+from pawgrab.engine.fetcher import FetchResult
+from pawgrab.models.common import OutputFormat
 from pawgrab.models.scrape import ScrapeResponse
 
 
@@ -91,8 +96,6 @@ async def test_enrich_single_call_shapes_result():
             assert "Summarize" in prompt
             return {"summary": "A summary.", "answer": None, "highlights": ["verbatim sentence."]}
 
-    import pawgrab.ai.extractor as mod
-
     with patch.object(mod, "get_provider", return_value=FakeProvider()):
         out = await enrich_scrape("page text", summary=True, highlights=True)
 
@@ -113,8 +116,6 @@ def test_exact_match_still_preferred():
 
 
 async def test_reset_host_identity_clears_pin_and_warm(monkeypatch):
-    from pawgrab.engine import fetcher
-
     fetcher._host_targets["example.com"] = "safari184"
     fetcher._WARMED_HOSTS["example.com"] = 123.0
     monkeypatch.setattr(fetcher, "_host_targets_lock", asyncio.Lock())
@@ -124,13 +125,11 @@ async def test_reset_host_identity_clears_pin_and_warm(monkeypatch):
 
 
 async def test_fetch_page_prefer_premium_uses_premium_tier(monkeypatch):
-    from pawgrab.engine import fetcher
-
     calls = {}
 
     class FakePool:
         async def get_proxy(self, premium=False):
-            calls["premium"] = premium
+            calls.setdefault("premium", premium)
             return None
 
     class FakeResp:
@@ -158,11 +157,6 @@ async def test_fetch_page_prefer_premium_uses_premium_tier(monkeypatch):
 
 
 async def test_scrape_service_escalates_when_blocked(monkeypatch):
-    from pawgrab.config import settings
-    from pawgrab.engine import scrape_service as ss
-    from pawgrab.engine.antibot import ChallengeDetection
-    from pawgrab.engine.fetcher import FetchResult
-
     monkeypatch.setattr(settings, "fetch_escalation_retry", True)
 
     blocked = FetchResult(html="<html></html>", status_code=403, url="https://a.com/", challenge=ChallengeDetection(detected=True, challenge_type="cloudflare_interstitial"))
@@ -179,5 +173,5 @@ async def test_scrape_service_escalates_when_blocked(monkeypatch):
     monkeypatch.setattr(ss, "fetch_page", fake_fetch)
     monkeypatch.setattr(ss, "guard_url", noop)
 
-    resp = await ss.scrape_url("https://a.com/", formats=[__import__("pawgrab.models.common", fromlist=["OutputFormat"]).OutputFormat.TEXT])
+    resp = await ss.scrape_url("https://a.com/", formats=[OutputFormat.TEXT])
     assert resp.success or len(resp.text or "") > 0

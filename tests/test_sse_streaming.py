@@ -1,10 +1,11 @@
-"""Tests for SSE streaming crawl progress."""
-
 import json
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
+from pawgrab.api.crawl import router
+from pawgrab.exceptions import PawgrabError
 from pawgrab.models.crawl import CrawlJobStatus, CrawlStatus
 from pawgrab.queue.manager import _pubsub_channel, publish_event
 
@@ -31,15 +32,10 @@ class TestPublishEvent:
 
 
 class TestSSEEndpoint:
-    """Test the SSE endpoint via the FastAPI router."""
-
     @pytest.fixture
     def app(self):
         from fastapi import FastAPI, Request
         from fastapi.responses import JSONResponse
-
-        from pawgrab.api.crawl import router
-        from pawgrab.exceptions import PawgrabError
 
         app = FastAPI()
         app.include_router(router)
@@ -54,16 +50,12 @@ class TestSSEEndpoint:
         return app
 
     async def test_404_for_missing_job(self, app):
-        import httpx
-
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             with patch("pawgrab.api.crawl.get_job", return_value=None):
                 resp = await client.get("/crawl/abc123def456/stream")
                 assert resp.status_code == 404
 
     async def test_completed_job_returns_final_event(self, app):
-        import httpx
-
         job = CrawlJobStatus(
             job_id="abc123def456",
             status=CrawlStatus.COMPLETED,
@@ -79,8 +71,6 @@ class TestSSEEndpoint:
                 assert "pages_scraped" in resp.text
 
     async def test_content_type_is_event_stream(self, app):
-        import httpx
-
         job = CrawlJobStatus(
             job_id="abc123def456",
             status=CrawlStatus.COMPLETED,
@@ -93,15 +83,11 @@ class TestSSEEndpoint:
                 assert "text/event-stream" in resp.headers["content-type"]
 
     async def test_invalid_job_id(self, app):
-        import httpx
-
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             resp = await client.get("/crawl/invalid!/stream")
             assert resp.status_code == 400
 
     async def test_failed_job_includes_error(self, app):
-        import httpx
-
         job = CrawlJobStatus(
             job_id="abc123def456",
             status=CrawlStatus.FAILED,

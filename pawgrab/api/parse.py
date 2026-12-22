@@ -1,10 +1,8 @@
-"""POST /parse — run raw HTML through the extraction pipeline without fetching."""
-
 import orjson
 import structlog
 from fastapi import APIRouter
 
-from pawgrab.engine.cleaner import extract_content
+from pawgrab.engine.cleaner import extract_content, selector_warning
 from pawgrab.engine.converter import convert
 from pawgrab.models.common import ErrorResponse, OutputFormat
 from pawgrab.models.parse import ParseRequest, ParseResponse
@@ -18,9 +16,8 @@ router = APIRouter(tags=["Parse"])
     response_model=ParseResponse,
     responses={422: {"model": ErrorResponse, "description": "Validation error"}},
 )
-async def parse(req: ParseRequest):
-    """Convert raw HTML to clean output formats using the same extraction
-    pipeline as /scrape — content cleaning, selector scoping, conversion."""
+def parse(req: ParseRequest):
+    """Convert raw HTML to clean output formats with the same extraction pipeline as /scrape."""
     try:
         cleaned = extract_content(
             req.html,
@@ -34,8 +31,10 @@ async def parse(req: ParseRequest):
         )
 
         response = ParseResponse(success=True, title=cleaned.title)
+        if warning := selector_warning(req.css_selector, cleaned.selector_match):
+            response.warnings.append(warning)
         for fmt in req.formats:
-            converted = convert(cleaned.content_html, fmt)
+            converted = convert(cleaned.content_html, fmt, base_url=req.url or "")
             match fmt:
                 case OutputFormat.MARKDOWN:
                     response.markdown = converted

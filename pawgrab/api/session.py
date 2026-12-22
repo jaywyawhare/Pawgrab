@@ -1,8 +1,7 @@
-"""Session management API endpoints."""
-
 import structlog
 from fastapi import APIRouter
 
+from pawgrab.dependencies import close_browser_session
 from pawgrab.engine.sessions import create_session, delete_session, get_session, update_session
 from pawgrab.exceptions import ErrorCode, PawgrabError
 from pawgrab.models.common import ErrorResponse
@@ -31,7 +30,7 @@ async def create_new_session(req: CreateSessionRequest):
         return CreateSessionResponse(session_id=session_id)
     except Exception as exc:
         logger.error("session_create_failed", error=str(exc))
-        raise PawgrabError(status_code=503, code=ErrorCode.QUEUE_UNAVAILABLE, message="Failed to create session — is Redis running?") from exc
+        raise PawgrabError(status_code=503, code=ErrorCode.QUEUE_UNAVAILABLE, message="Failed to create session. Is Redis running?") from exc
 
 
 @router.get(
@@ -43,7 +42,7 @@ async def get_session_info(session_id: str):
     """Get session details including cookies and stored state."""
     data = await get_session(session_id)
     if data is None:
-        raise PawgrabError(status_code=404, code=ErrorCode.RESOURCE_NOT_FOUND, message=f"Session not found: {session_id}")
+        raise PawgrabError.not_found(session_id, "Session")
     return SessionInfo(**data)
 
 
@@ -55,11 +54,9 @@ async def get_session_info(session_id: str):
 async def update_session_data(session_id: str, req: UpdateSessionRequest):
     """Update session cookies, headers, or local storage."""
     ok = await update_session(session_id, cookies=req.cookies, local_storage=req.local_storage, headers=req.headers)
-    if not ok:
-        raise PawgrabError(status_code=404, code=ErrorCode.RESOURCE_NOT_FOUND, message=f"Session not found: {session_id}")
-    data = await get_session(session_id)
+    data = await get_session(session_id) if ok else None
     if data is None:
-        raise PawgrabError(status_code=404, code=ErrorCode.RESOURCE_NOT_FOUND, message=f"Session not found: {session_id}")
+        raise PawgrabError.not_found(session_id, "Session")
     return SessionInfo(**data)
 
 
@@ -70,6 +67,7 @@ async def update_session_data(session_id: str, req: UpdateSessionRequest):
 async def delete_session_endpoint(session_id: str):
     """Delete a session and all its stored state."""
     deleted = await delete_session(session_id)
+    await close_browser_session(session_id)
     if not deleted:
-        raise PawgrabError(status_code=404, code=ErrorCode.RESOURCE_NOT_FOUND, message=f"Session not found: {session_id}")
+        raise PawgrabError.not_found(session_id, "Session")
     return {"success": True, "message": f"Session {session_id} deleted"}

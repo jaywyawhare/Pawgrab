@@ -1,47 +1,28 @@
-"""Tests for the /batch/scrape endpoint."""
-
 from unittest.mock import AsyncMock, patch
 
-
-async def test_batch_scrape_missing_urls(client):
-    resp = await client.post("/batch/scrape", json={})
-    assert resp.status_code == 422
+import pytest
 
 
-async def test_batch_scrape_empty_urls(client):
-    resp = await client.post("/batch/scrape", json={"urls": []})
-    assert resp.status_code == 422
+def _queue(**pool):
+    return patch.multiple(
+        "pawgrab.api.batch",
+        create_batch_job=AsyncMock(return_value="abcdef123456"),
+        get_arq_pool=AsyncMock(**(pool or {"return_value": AsyncMock()})),
+    )
 
 
-async def test_batch_scrape_too_many_urls(client):
-    urls = [f"https://example.com/{i}" for i in range(101)]
-    resp = await client.post("/batch/scrape", json={"urls": urls})
-    assert resp.status_code == 422
-
-
-async def test_batch_scrape_invalid_url(client):
-    resp = await client.post("/batch/scrape", json={"urls": ["not-a-url"]})
-    assert resp.status_code == 422
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"urls": []}, {"urls": [f"https://example.com/{i}" for i in range(101)]}, {"urls": ["not-a-url"]}],
+    ids=["missing_urls", "empty_urls", "too_many_urls", "invalid_url"],
+)
+async def test_batch_scrape_refuses_bad_input(client, body):
+    assert (await client.post("/batch/scrape", json=body)).status_code == 422
 
 
 async def test_batch_scrape_creation(client):
-    """Batch scrape should return 202 with job_id."""
-    with (
-        patch("pawgrab.api.batch.create_batch_job", new_callable=AsyncMock) as mock_create,
-        patch("pawgrab.api.batch.get_arq_pool", new_callable=AsyncMock) as mock_pool,
-    ):
-        mock_create.return_value = "abcdef123456"
-        pool = AsyncMock()
-        pool.enqueue_job = AsyncMock()
-        mock_pool.return_value = pool
-
-        resp = await client.post(
-            "/batch/scrape",
-            json={
-                "urls": ["https://example.com", "https://example.org"],
-            },
-        )
-
+    with _queue():
+        resp = await client.post("/batch/scrape", json={"urls": ["https://example.com", "https://example.org"]})
     assert resp.status_code == 202
     data = resp.json()
     assert data["job_id"] == "abcdef123456"
@@ -80,19 +61,6 @@ async def test_batch_status_found(client):
 
 
 async def test_batch_queue_unavailable(client):
-    """Should return 503 when queue is down."""
-    with (
-        patch("pawgrab.api.batch.create_batch_job", new_callable=AsyncMock) as mock_create,
-        patch("pawgrab.api.batch.get_arq_pool", new_callable=AsyncMock) as mock_pool,
-    ):
-        mock_create.return_value = "abcdef123456"
-        mock_pool.side_effect = Exception("Redis down")
-
-        resp = await client.post(
-            "/batch/scrape",
-            json={
-                "urls": ["https://example.com"],
-            },
-        )
-
+    with _queue(side_effect=Exception("Redis down")):
+        resp = await client.post("/batch/scrape", json={"urls": ["https://example.com"]})
     assert resp.status_code == 503

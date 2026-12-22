@@ -1,5 +1,3 @@
-"""Scheduled crawl API endpoints."""
-
 import structlog
 from fastapi import APIRouter
 
@@ -54,7 +52,7 @@ async def get_schedule_info(schedule_id: str):
     """Get schedule details."""
     data = await get_schedule(schedule_id)
     if data is None:
-        raise PawgrabError(status_code=404, code=ErrorCode.RESOURCE_NOT_FOUND, message=f"Schedule not found: {schedule_id}")
+        raise PawgrabError.not_found(schedule_id, "Schedule")
     return ScheduleInfo(**data)
 
 
@@ -66,5 +64,5 @@ async def delete_scheduled_crawl(schedule_id: str):
     """Delete a scheduled crawl."""
     deleted = await delete_schedule(schedule_id)
     if not deleted:
-        raise PawgrabError(status_code=404, code=ErrorCode.RESOURCE_NOT_FOUND, message=f"Schedule not found: {schedule_id}")
+        raise PawgrabError.not_found(schedule_id, "Schedule")
     return {"success": True, "message": f"Schedule {schedule_id} deleted"}

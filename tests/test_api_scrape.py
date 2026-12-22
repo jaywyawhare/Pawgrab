@@ -1,11 +1,9 @@
-"""Tests for the /scrape endpoint."""
-
 from pawgrab import __version__
 
 
 async def test_health(client):
     resp = await client.get("/health")
-    assert resp.status_code == 200
+    assert resp.status_code in (200, 503)
     data = resp.json()
 
     assert data["status"] in ("ok", "degraded", "unhealthy")

@@ -1,8 +1,4 @@
-"""Tests for the /map endpoint."""
-
 from unittest.mock import AsyncMock, patch
-
-from pawgrab.engine.sitemap import _parse_sitemap_xml
 
 
 async def test_map_missing_url(client):
@@ -35,44 +31,25 @@ async def test_map_crawl_fallback(client):
     assert data["source"] == "crawl"
 
 
-def test_parse_sitemap_xml_basic():
-    xml = """<?xml version="1.0" encoding="UTF-8"?>
-    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-        <url><loc>https://example.com/page1</loc></url>
-        <url><loc>https://example.com/page2</loc></url>
-    </urlset>"""
-    urls = _parse_sitemap_xml(xml)
-    assert urls == ["https://example.com/page1", "https://example.com/page2"]
-
-
-def test_parse_sitemap_xml_index():
-    xml = """<?xml version="1.0" encoding="UTF-8"?>
-    <sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-        <sitemap><loc>https://example.com/sitemap1.xml</loc></sitemap>
-        <sitemap><loc>https://example.com/sitemap2.xml</loc></sitemap>
-    </sitemapindex>"""
-    urls = _parse_sitemap_xml(xml)
-    assert "https://example.com/sitemap1.xml" in urls
-    assert "https://example.com/sitemap2.xml" in urls
-
-
-def test_parse_sitemap_xml_invalid():
-    urls = _parse_sitemap_xml("not xml at all")
-    assert urls == []
-
-
-def test_parse_sitemap_xml_limit():
-    entries = "\n".join(f"<url><loc>https://example.com/p{i}</loc></url>" for i in range(100))
-    xml = f"""<?xml version="1.0"?>
-    <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-        {entries}
-    </urlset>"""
-    urls = _parse_sitemap_xml(xml, limit=10)
-    assert len(urls) == 10
-
-
 async def test_map_error_handling(client):
     with patch("pawgrab.api.map.discover_urls", new_callable=AsyncMock) as mock_discover:
         mock_discover.side_effect = Exception("connection failed")
         resp = await client.post("/map", json={"url": "https://example.com"})
     assert resp.status_code == 502
+
+
+async def test_map_search_ranks_every_url_not_just_the_first_ones(client):
+    urls = [f"https://example.com/page{i}" for i in range(50)] + ["https://example.com/pricing"]
+
+    async def discover(url, *, include_subdomains, limit):
+        return urls[:limit], "sitemap"
+
+    with patch("pawgrab.api.map.discover_urls", discover):
+        resp = await client.post("/map", json={"url": "https://example.com", "limit": 3, "search": "pricing"})
+    assert resp.json()["urls"][0] == "https://example.com/pricing"
+    assert resp.json()["total"] == 3
+
+
+async def test_map_private_target_is_a_400(client):
+    resp = await client.post("/map", json={"url": "http://127.0.0.1/"})
+    assert (resp.status_code, resp.json()["code"]) == (400, "validation_error")

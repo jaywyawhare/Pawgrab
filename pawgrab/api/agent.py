@@ -1,9 +1,9 @@
-"""POST /agent — agentic, multi-step structured extraction."""
-
 import structlog
 from fastapi import APIRouter
 
-from pawgrab.dependencies import try_browser_pool
+from pawgrab.ai.agent import run_agent
+from pawgrab.dependencies import try_browser_pool, try_proxy_pool
+from pawgrab.engine.metrics import metrics
 from pawgrab.exceptions import ErrorCode, PawgrabError
 from pawgrab.models.agent import AgentRequest, AgentResponse
 from pawgrab.models.common import ErrorResponse
@@ -22,17 +22,11 @@ router = APIRouter(tags=["Agent"])
     },
 )
 async def agent(req: AgentRequest):
-    """Run a bounded research agent that navigates pages to satisfy a goal/schema.
+    """Run a research agent that searches, fetches pages and follows links until it can answer the prompt.
 
-    Supersedes the old single-shot ``/extract``: give a natural-language ``prompt``
-    (optionally with seed ``urls`` and a JSON ``schema``) and an ``effort`` budget;
-    the agent fetches, searches, and follows links until it can return the data.
+    Seed urls and a JSON schema for the result are optional; effort sets the step budget.
     """
-    from pawgrab.ai.agent import run_agent
-    from pawgrab.engine.metrics import metrics
-
     metrics.agent_total.inc()
-    pool = await try_browser_pool()
     try:
         return await run_agent(
             prompt=req.prompt,
@@ -42,15 +36,15 @@ async def agent(req: AgentRequest):
             max_steps=req.max_steps,
             allowed_domains=req.allowed_domains,
             timeout=req.timeout,
-            browser_pool=pool,
+            browser_pool=await try_browser_pool(),
+            proxy_pool=await try_proxy_pool(),
         )
     except RuntimeError as exc:
-        # Raised when no LLM provider is configured.
         logger.warning("agent_provider_unavailable", error=str(exc))
         raise PawgrabError(
             status_code=503,
             code=ErrorCode.LLM_UNAVAILABLE,
-            message="LLM provider unavailable — configure PAWGRAB_OPENAI_API_KEY (or another provider)",
+            message="LLM provider unavailable: configure PAWGRAB_OPENAI_API_KEY (or another provider)",
         ) from exc
     except Exception as exc:
         logger.error("agent_failed", error=str(exc))

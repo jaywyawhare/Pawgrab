@@ -1,12 +1,8 @@
-"""Content-index endpoints (F4): search, stats, and per-domain eviction."""
-
-import structlog
 from fastapi import APIRouter
 
 from pawgrab.engine import index as index_engine
 from pawgrab.models.index import IndexSearchRequest, IndexSearchResponse, IndexStats
 
-logger = structlog.get_logger()
 router = APIRouter(tags=["Index"])
 
 
