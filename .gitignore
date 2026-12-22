@@ -3,3 +3,4 @@
 __pycache__
 # Benchmark run outputs
 wcxb_predictions_*.json
+.env

@@ -1,5 +1,3 @@
-"""Unified error types for the pawgrab API."""
-
 from __future__ import annotations
 
 from enum import StrEnum
@@ -25,8 +23,6 @@ class ErrorCode(StrEnum):
 
 
 class PawgrabError(Exception):
-    """Application-level error that maps to a structured JSON response."""
-
     def __init__(
         self,
         status_code: int,
@@ -41,12 +37,12 @@ class PawgrabError(Exception):
         super().__init__(message)
 
     @classmethod
-    def not_found(cls, resource: str) -> PawgrabError:
-        return cls(404, ErrorCode.RESOURCE_NOT_FOUND, f"Job not found: {resource}")
+    def not_found(cls, resource: str, kind: str = "Job") -> PawgrabError:
+        return cls(404, ErrorCode.RESOURCE_NOT_FOUND, f"{kind} not found: {resource}")
 
     @classmethod
     def queue_unavailable(cls) -> PawgrabError:
-        return cls(503, ErrorCode.QUEUE_UNAVAILABLE, "Queue service unavailable — is Redis running?")
+        return cls(503, ErrorCode.QUEUE_UNAVAILABLE, "Queue service unavailable. Is Redis running?")
 
     @classmethod
     def timeout(cls, timeout_ms: int) -> PawgrabError:
@@ -57,5 +53,13 @@ class PawgrabError(Exception):
         return cls(502, ErrorCode.FETCH_FAILED, f"Failed to fetch URL: {type(exc).__name__}")
 
     @classmethod
+    def private_url(cls) -> PawgrabError:
+        return cls(400, ErrorCode.VALIDATION_ERROR, "URL blocked: target resolves to a private/internal address")
+
+    @classmethod
+    def robots_blocked(cls) -> PawgrabError:
+        return cls(403, ErrorCode.ROBOTS_BLOCKED, "Blocked by robots.txt")
+
+    @classmethod
     def invalid_job_id(cls) -> PawgrabError:
-        return cls(400, ErrorCode.VALIDATION_ERROR, "Invalid job ID format — must be a 12-character hex string")
+        return cls(400, ErrorCode.VALIDATION_ERROR, "Invalid job ID format: must be a 12-character hex string")

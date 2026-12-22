@@ -1,12 +1,3 @@
-"""Pawgrab — web scraping API.
-
-Public API::
-
-    from pawgrab import scrape_url, fetch_page, extract_from_url
-    from pawgrab import html_to_markdown, extract_content, convert
-    from pawgrab import OutputFormat, PawgrabError, ErrorCode
-"""
-
 from pawgrab._version import __version__
 
 

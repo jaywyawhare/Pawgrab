@@ -1,4 +1,6 @@
 import os
+import re
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -25,7 +27,7 @@ from pawgrab.config import Settings
     ],
 )
 def test_defaults(attr, expected):
-    assert getattr(Settings(), attr) == expected
+    assert getattr(Settings(_env_file=None), attr) == expected
 
 
 @pytest.mark.parametrize(
@@ -64,3 +66,30 @@ def test_invalid_values_raise(env_var, value):
     with patch.dict(os.environ, {env_var: value}):
         with pytest.raises(ValidationError):
             Settings()
+
+
+def test_dotenv_is_read_and_real_environment_wins(tmp_path, monkeypatch):
+    """`pawgrab init` and the quickstart both write a .env for `pawgrab serve` to use."""
+    (tmp_path / ".env").write_text("PAWGRAB_API_KEY=from-file\nPAWGRAB_PORT=9001\nPAWGRAB_REMOVED_OPTION=1\nOTHER=x\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PAWGRAB_PORT", "9002")
+    loaded = Settings()
+    assert (loaded.api_key, loaded.port) == ("from-file", 9002)
+
+
+def test_env_example_matches_the_settings(monkeypatch):
+    """Every option is listed, none is stale, and the values shown are the real defaults."""
+
+    example = Path(__file__).parent.parent / ".env.example"
+    names = {n.removeprefix("PAWGRAB_").lower() for n in re.findall(r"^#? ?(PAWGRAB_\w+)=", example.read_text(), re.M)}
+    assert names == set(Settings.model_fields)
+    for name in list(os.environ):
+        if name.startswith("PAWGRAB_"):
+            monkeypatch.delenv(name)
+    assert Settings(_env_file=example).model_dump() == Settings(_env_file=None).model_dump()
+
+
+def test_every_setting_is_documented():
+    doc = (Path(__file__).parent.parent / "docs" / "configuration.md").read_text()
+    documented = {n for n in re.findall(r"PAWGRAB_([A-Z0-9_]+)`", doc)}
+    assert documented == {n.upper() for n in Settings.model_fields}

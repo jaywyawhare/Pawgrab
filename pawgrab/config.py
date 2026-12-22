@@ -1,5 +1,3 @@
-"""Application configuration via environment variables."""
-
 from typing import Literal
 
 from pydantic import Field
@@ -7,7 +5,7 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    model_config = {"env_prefix": "PAWGRAB_"}
+    model_config = {"env_prefix": "PAWGRAB_", "env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
     host: str = "0.0.0.0"
     port: int = Field(default=8000, ge=1, le=65535)
     log_level: str = "info"
@@ -15,6 +13,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     redis_operation_timeout: float = Field(default=5.0, ge=0.5, le=30.0)
     openai_api_key: str = ""
+    openai_base_url: str = ""
     openai_model: str = "gpt-4o-mini"
     llm_provider: Literal["openai", "anthropic", "gemini", "ollama"] = "openai"
 
@@ -24,9 +23,9 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=2, ge=0, le=5)
     llm_fallback_provider: Literal["", "openai", "anthropic", "gemini", "ollama"] = ""
     anthropic_api_key: str = ""
-    anthropic_model: str = "claude-sonnet-4-20250514"
+    anthropic_model: str = "claude-sonnet-5-6"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-3.8-flash"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3"
     browser_pool_size: int = Field(default=5, ge=1, le=20)
@@ -52,6 +51,7 @@ class Settings(BaseSettings):
     rate_limit_rpm: int = Field(default=60, ge=1)
     api_rate_limit_rpm: int = Field(default=600, ge=1)
     api_rate_limits: str = ""
+    max_request_body_bytes: int = Field(default=25 * 1024 * 1024, ge=1024)
     respect_robots: bool = True
     robots_cache_ttl: int = Field(default=3600, ge=0)
     robots_fetch_timeout: int = Field(default=10, ge=1, le=60)
@@ -68,9 +68,8 @@ class Settings(BaseSettings):
     max_challenge_retries: int = Field(default=3, ge=0, le=10)
     impersonate: str = ""
     solve_cloudflare: bool = True
-    # When a fetch ends blocked (403/406/429/challenge), retry once with a fresh
-    # TLS identity, the premium proxy tier, and forced JS rendering.
     fetch_escalation_retry: bool = True
+    scholarly_fallback: bool = True
 
     allow_unauthenticated: bool = False
     cors_allow_origins: str = ""
@@ -126,10 +125,7 @@ class Settings(BaseSettings):
     mcp_api_url: str = "http://localhost:8000"
     plugins: str = ""
     trusted_proxy_ips: str = ""
-    adaptive_store_backend: Literal["auto", "redis", "disk"] = "auto"
-    adaptive_min_score: float = Field(default=0.6, ge=0.0, le=1.0)
-    adaptive_ttl: int = Field(default=2592000, ge=0)
-    storage_backend: str = ""
+    storage_backend: Literal["", "filesystem", "s3"] = ""
     storage_path: str = "./pawgrab_data"
     s3_bucket: str = ""
     s3_prefix: str = "pawgrab"
@@ -138,23 +134,18 @@ class Settings(BaseSettings):
     s3_access_key: str = ""
     s3_secret_key: str = ""
 
-    # Agent (F1): bounded ReAct extraction budgets.
     agent_steps_low: int = Field(default=3, ge=1, le=50)
     agent_steps_medium: int = Field(default=8, ge=1, le=100)
     agent_steps_high: int = Field(default=20, ge=1, le=200)
     agent_token_cap: int = Field(default=120_000, ge=1_000)
     agent_default_effort: Literal["low", "medium", "high"] = "medium"
 
-    # Live interactive sessions (F3).
     live_session_ttl: int = Field(default=300, ge=10, le=3600)
     live_session_max: int = Field(default=20, ge=1, le=200)
 
-    # Content index / "Alexandria-lite" (F4).
     index_enabled: bool = True
     index_ttl: int = Field(default=604_800, ge=0)
-    index_max_entries: int = Field(default=100_000, ge=100)
-    index_store: Literal["redis", "sqlite"] = "redis"
-    embeddings_enabled: bool = False
+    index_max_entries: int = Field(default=10_000, ge=100)
 
 
 settings = Settings()
