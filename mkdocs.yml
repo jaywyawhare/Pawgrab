@@ -61,9 +61,6 @@ nav:
   - Architecture: architecture.md
   - Deployment: deployment.md
 
-exclude_docs: |
-  prd-hooks.md
-
 plugins:
   - search
   - minify:
