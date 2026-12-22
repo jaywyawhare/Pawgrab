@@ -1,5 +1,3 @@
-"""Tests for the smart rendering cache in detector.py."""
-
 import time
 
 from pawgrab.engine.detector import (
@@ -15,7 +13,6 @@ class TestRenderingCache:
         _cache.clear()
 
     def test_cache_hit(self):
-        """Refetching the SAME url returns the cached value without re-evaluating."""
         html = "<html><body><p>" + ("Hello world. " * 50) + "</p></body></html>"
         result1 = needs_js_rendering(html, url="https://example.com/page1")
         assert result1 is False
@@ -31,7 +28,6 @@ class TestRenderingCache:
         assert needs_js_rendering("", url="https://example.com/page2") is True
 
     def test_cache_miss_different_domain(self):
-        """Different domains are cached independently."""
         html = "<html><body><p>" + ("Content. " * 50) + "</p></body></html>"
         needs_js_rendering(html, url="https://example.com/page")
 
@@ -39,7 +35,6 @@ class TestRenderingCache:
         assert result is True
 
     def test_ttl_expiry(self):
-        """Cache entries expire after TTL."""
         cache = _RenderingCache(ttl=1)
         cache.put("example.com", False)
         assert cache.get("example.com") is False
@@ -48,7 +43,6 @@ class TestRenderingCache:
         assert cache.get("example.com") is None
 
     def test_lru_eviction(self):
-        """Oldest entries are evicted when cache is full."""
         cache = _RenderingCache(max_size=3)
         cache.put("a.com", True)
         cache.put("b.com", False)
@@ -59,7 +53,6 @@ class TestRenderingCache:
         assert cache.get("d.com") is False
 
     def test_no_caching_without_url(self):
-        """When no URL is provided, caching is skipped."""
         html = "<html><body><p>" + ("Content. " * 50) + "</p></body></html>"
         result = needs_js_rendering(html)
         assert result is False

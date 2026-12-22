@@ -1,27 +1,127 @@
-"""Scrape pipeline: fetch → clean → convert → response."""
-
 from __future__ import annotations
 
+import asyncio
 import base64
+import functools
+import re
+import time
+from urllib.parse import urlparse
 
 import orjson
 import structlog
 
 from pawgrab.config import settings
-from pawgrab.engine.cleaner import extract_content
+from pawgrab.engine import index as content_index
+from pawgrab.engine import plugins, scholarly, sessions
+from pawgrab.engine.cache import get_cached, is_shareable, set_cached
+from pawgrab.engine.cleaner import extract_content, selector_warning
 from pawgrab.engine.converter import (
     convert,
     fit_markdown,
     markdown_with_citations,
 )
-from pawgrab.engine.fetcher import FetchResult, fetch_page
-from pawgrab.engine.pdf_extractor import extract_pdf_text, pdf_text_to_html
+from pawgrab.engine.detector import needs_js_rendering
+from pawgrab.engine.diff import compare_content, compare_screenshots, load_content, store_content
+from pawgrab.engine.fetcher import FetchResult, fetch_page, reset_host_identity
+from pawgrab.engine.iframes import inline_content_iframes
+from pawgrab.engine.media import extract_all_media
+from pawgrab.engine.metrics import metrics
+from pawgrab.engine.pagination import find_next_url
+from pawgrab.engine.pdf_extractor import extract_pdf_text, pdf_text_to_html, pdf_title
+from pawgrab.engine.storage import save_later
 from pawgrab.models.common import OutputFormat
 from pawgrab.models.scrape import PageMetadata, ScrapeResponse
 from pawgrab.utils.rate_limiter import guard_url
-from pawgrab.utils.text import word_count
+from pawgrab.utils.text import visible_text, word_count
+from pawgrab.utils.tokens import estimate_tokens
+from pawgrab.utils.url_safety import is_credential_header, shares_credentials
 
 logger = structlog.get_logger()
+_THIN_PAGE_WORDS = 150
+_MIN_RENDER_BUDGET_MS = 3_000
+_SCHOLARLY_RESERVE_MS = 4_000
+
+
+def _remaining_ms(started: float, timeout: int) -> int:
+    return timeout - int((time.monotonic() - started) * 1000)
+
+
+def _abandon(task: asyncio.Future) -> None:
+    """Cancel a task without waiting for it, ignoring its outcome."""
+    task.cancel()
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+
+async def _await_within(task: asyncio.Future, seconds: float, *, keep_fallback: bool):
+    """Await a task for a limited time, leaving it to unwind in the background afterwards.
+
+    @param keep_fallback bool - return None on failure or timeout instead of raising
+    """
+    try:
+        done, _ = await asyncio.wait({task}, timeout=seconds)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if not done:
+        _abandon(task)
+        if keep_fallback:
+            return None
+        raise TimeoutError("browser render exceeded the request timeout")
+    if task.exception() is not None:
+        if keep_fallback:
+            return None
+        raise task.exception()
+    return task.result()
+
+
+_BLOCK_STATUSES = frozenset({401, 403, 406, 429, 503})
+_BLOCKED_MAX_WORDS = 200
+_AMBIGUOUS_CHALLENGES = frozenset({"recaptcha", "hcaptcha", "meta_refresh", "error_page"})
+_SELECTOR_OPTIONS = ("css_selector", "excluded_selector", "excluded_tags")
+
+
+def _is_blocked(result: FetchResult) -> bool:
+    """Whether a fetch should be treated as refused by the site."""
+    return bool(result.challenge and result.challenge.detected) or result.status_code in (403, 406, 429)
+
+
+def _failure_reason(result: FetchResult, text: str) -> str | None:
+    """Why a response is a block or server error rather than the page, or None.
+
+    @param text str - extracted text; enough of it is never a failure, whatever the status
+    """
+    status = result.status_code or 0
+    if len(text.split()) >= _BLOCKED_MAX_WORDS:
+        return None
+    challenge = result.challenge
+    if challenge and challenge.detected and (challenge.challenge_type not in _AMBIGUOUS_CHALLENGES or status in _BLOCK_STATUSES):
+        return f"Blocked by the site's bot protection ({challenge.challenge_type}, HTTP {status})"
+    if status == 429:
+        return "Rate limited by the site (HTTP 429)"
+    if status >= 500:
+        return f"The site returned a server error (HTTP {status})"
+    if status >= 400 and not text.strip():
+        return f"The site returned HTTP {status} with no content"
+    return None
+
+
+def _better_retry(result: FetchResult, retry: FetchResult) -> bool:
+    """Whether an unblocked retry should replace the blocked response it was made for."""
+    if _is_blocked(retry) or (retry.status_code or 0) >= 500:
+        return False
+    if retry.content_bytes is not None:
+        return True
+    words, blocked_words = (len(visible_text(r.html or "").split()) for r in (retry, result))
+    return words > 0 and (blocked_words < _BLOCKED_MAX_WORDS or words >= blocked_words)
+
+
+def _head_html(html: str) -> str:
+    """The document's own <head> with an empty body."""
+    head = re.search(r"<head\b.*?</head>", html, re.I | re.S)
+    lang = re.search(r"<html\b[^>]*>", html, re.I)
+    return f"{lang.group(0) if lang else '<html>'}{head.group(0) if head else ''}<body></body></html>"
+
+
 _SPA_SHELL_PATTERNS = (
     "this html file is a template",
     "if you open it directly in the browser, you will see an empty page",
@@ -29,6 +129,39 @@ _SPA_SHELL_PATTERNS = (
 )
 
 
+async def _fire_hooks(event: str, hooks: object | None, **kwargs) -> bool:
+    """Run the loaded plugins, then the hooks of this call; False if a plugin failed."""
+    plugins_ok = await plugins.plugin_manager.fire(event, **kwargs)
+    if hooks:
+        await hooks.fire(event, **kwargs)
+    return plugins_ok
+
+
+def _measured(scrape):
+    """Decorate a scrape to record its metrics and report its errors to hooks."""
+
+    @functools.wraps(scrape)
+    async def wrapper(url: str, **kwargs):
+        metrics.scrape_total.inc()
+        started = time.monotonic()
+        succeeded = False
+        try:
+            response = await scrape(url, **kwargs)
+            succeeded = response.success
+            if response.cache_hit:
+                metrics.scrape_cached.inc()
+            return response
+        except Exception as exc:
+            await _fire_hooks("on_error", kwargs.get("hooks"), url=url, error=exc)
+            raise
+        finally:
+            (metrics.scrape_success if succeeded else metrics.scrape_failed).inc()
+            metrics.scrape_duration.observe(time.monotonic() - started)
+
+    return wrapper
+
+
+@_measured
 async def scrape_url(
     url: str,
     *,
@@ -56,6 +189,7 @@ async def scrape_url(
     word_count_threshold: int | None = None,
     content_filter: str | None = None,
     content_filter_query: str | None = None,
+    only_main_content: bool = True,
     browser_type: str | None = None,
     geolocation: dict[str, float] | None = None,
     text_mode: bool = False,
@@ -70,53 +204,93 @@ async def scrape_url(
     cache_ttl: int | None = None,
     session_id: str | None = None,
     hooks: object | None = None,
+    anonymous_cookies: bool = False,
+    save: bool = True,
 ) -> ScrapeResponse:
-    """Full scrape pipeline: robots → rate-limit → fetch → clean → convert."""
+    """Run the scrape pipeline: robots, rate limit, fetch, clean, convert.
+
+    @param anonymous_cookies bool - cookies came from the site, not the caller, so the page may be shared
+    @param save bool - write the result to the storage backend
+    """
+    personal_cookies = None if anonymous_cookies else cookies
     if formats is None:
         formats = [OutputFormat.MARKDOWN]
-    await guard_url(url)
+    started = time.monotonic()
+    async with asyncio.timeout(timeout / 1000):
+        await guard_url(url)
 
     effective_cache_ttl = cache_ttl if cache_ttl is not None else settings.cache_ttl
     cache_params = {
-        "formats": [f.value for f in formats],
+        "formats": [getattr(f, "value", f) for f in formats],
         "wait_for_js": wait_for_js,
-        "css_selector": css_selector,
+        "include_metadata": include_metadata,
+        "headers": {k.lower(): v for k, v in (headers or {}).items()},
+        "screenshot": screenshot and ("full" if screenshot_fullpage else "viewport"),
+        "pdf": pdf,
+        "citations": citations,
+        "fit_markdown": fit_markdown_query and [fit_markdown_query, fit_markdown_top_k],
+        "follow_next": follow_next,
         "excluded_tags": excluded_tags,
         "excluded_selector": excluded_selector,
+        "css_selector": css_selector,
+        "word_count_threshold": word_count_threshold,
         "content_filter": content_filter,
-        "fit_markdown_query": fit_markdown_query,
+        "content_filter_query": content_filter_query,
+        "only_main_content": only_main_content,
+        "browser_type": browser_type,
+        "geolocation": geolocation,
+        "text_mode": text_mode,
+        "scroll_to_bottom": scroll_to_bottom,
+        "capture_network": capture_network,
+        "capture_console": capture_console,
+        "capture_mhtml": capture_mhtml,
+        "extract_media": extract_media,
+        "capture_ssl": capture_ssl,
+        "capture_websocket": capture_websocket,
+        "llm_ready": llm_ready,
+        "plugins": plugins.plugin_manager.names or None,
     }
-    if effective_cache_ttl > 0:
-        from pawgrab.engine.cache import get_cached
-
+    use_cache = (
+        effective_cache_ttl > 0
+        and plugins.plugin_manager.cacheable
+        and is_shareable(url=url, headers=headers, cookies=cookies, session_id=session_id, actions=actions, monitor=monitor, hooks=hooks)
+    )
+    if use_cache:
         cached = await get_cached(url, cache_params)
         if cached:
-            resp = ScrapeResponse(**cached)
-            resp.cache_hit = True
-            return resp
+            try:
+                resp = ScrapeResponse(**cached)
+            except ValueError:
+                logger.warning("cache_entry_invalid", url=url)
+            else:
+                resp.cache_hit = True
+                return resp
 
+    shareable = is_shareable(url=url, headers=headers, cookies=personal_cookies, session_id=session_id, actions=actions)
+    request_warnings: list[str] = []
     if session_id:
-        from pawgrab.engine.sessions import get_session, merge_cookies_for_session
-
-        session_data = await get_session(session_id)
-        if session_data:
-            session_cookies = session_data.get("cookies", {})
-            if session_cookies:
+        session_data = await sessions.get_session(session_id)
+        if session_data is None:
+            request_warnings.append(f"Session '{session_id}' was not found or has expired; no saved cookies or headers were sent")
+            session_id = None
+        else:
+            if session_cookies := sessions.cookies_for_url(session_data, url):
                 cookies = {**session_cookies, **(cookies or {})}
-            session_headers = session_data.get("headers", {})
-            if session_headers:
+            if session_headers := session_data.get("headers"):
                 headers = {**session_headers, **(headers or {})}
-    if hooks:
-        await hooks.fire("before_fetch", url=url)
+    plugins_ok = await _fire_hooks("before_fetch", hooks, url=url)
     effective_wait = wait_for_js
     needs_browser_features = (
-        screenshot or pdf or actions or scroll_to_bottom or capture_network or capture_console or capture_mhtml or text_mode or geolocation or capture_websocket
+        screenshot or pdf or actions or scroll_to_bottom or capture_network or capture_console or capture_mhtml or text_mode or geolocation or capture_websocket or capture_ssl
     )
+    pool_engine = getattr(browser_pool, "_browser_type", None)
+    if browser_type and isinstance(pool_engine, str) and browser_type != pool_engine:
+        request_warnings.append(f"browser_type '{browser_type}' ignored: this server runs {pool_engine}")
     if needs_browser_features and effective_wait is None:
         effective_wait = True
     fetch_kwargs = {
         "wait_for_js": effective_wait,
-        "timeout": timeout,
+        "timeout": max(1_000, _remaining_ms(started, timeout)),
         "browser_pool": browser_pool,
         "proxy_pool": proxy_pool,
         "headers": headers,
@@ -136,70 +310,100 @@ async def scrape_url(
         "capture_websocket": capture_websocket,
         "session_id": session_id,
     }
-    result = await fetch_page(url, **fetch_kwargs)
-
-    if not result.used_browser and browser_pool is not None and effective_wait is None:
-        from lxml import html as _lxml_html
-
-        from pawgrab.engine.detector import needs_js_rendering
-
+    doi_fallback = settings.scholarly_fallback and bool(scholarly.doi_candidates(url))
+    reserve = _SCHOLARLY_RESERVE_MS if doi_fallback else 0
+    if reserve:
+        fetch_kwargs["timeout"] = max(1_000, fetch_kwargs["timeout"] - reserve)
+    page_task = asyncio.ensure_future(fetch_page(url, **fetch_kwargs))
+    timed_out = False
+    try:
+        done, _ = await asyncio.wait({page_task}, timeout=max(1.0, (_remaining_ms(started, timeout) - reserve) / 1000))
+    except asyncio.CancelledError:
+        page_task.cancel()
+        raise
+    if done:
         try:
-            _tree = _lxml_html.fromstring(result.html or "")
-            _visible = _tree.text_content().strip()
-        except Exception:
-            _visible = (result.html or "").strip()
-        if len(_visible) < 100 and needs_js_rendering(result.html or "", url=url):
+            result = page_task.result()
+        except TimeoutError:
+            if not doi_fallback:
+                raise
+            timed_out = True
+            result = FetchResult("", 504, url)
+    else:
+        timed_out = True
+        _abandon(page_task)
+        logger.warning("fetch_deadline_exceeded", url=url, timeout_ms=timeout)
+        result = FetchResult("", 504, url)
+
+    if not timed_out and not result.used_browser and result.content_bytes is None and browser_pool is not None and effective_wait is None:
+        _visible = visible_text(result.html or "")
+        if len(_visible.split()) < _THIN_PAGE_WORDS or needs_js_rendering(result.html or "", url=url):
             handoff_cookies = {**(cookies or {}), **(result.cookies or {})}
-            browser_result = await fetch_page(
-                url,
-                wait_for_js=True,
-                timeout=timeout,
-                browser_pool=browser_pool,
-                proxy_pool=proxy_pool,
-                headers=headers,
-                cookies=handoff_cookies or None,
-                session_id=session_id,
-            )
-            if browser_result and browser_result.html:
-                try:
-                    _bt = _lxml_html.fromstring(browser_result.html)
-                    _bvis = _bt.text_content().strip()
-                except Exception:
-                    _bvis = browser_result.html.strip()
-                if len(_bvis) > len(_visible):
+            curl_ok = 200 <= (result.status_code or 0) < 400 and bool(_visible)
+            answered = curl_ok or (result.status_code or 0) >= 400
+            budget = _remaining_ms(started, timeout) - reserve
+            browser_result = None
+            if budget >= _MIN_RENDER_BUDGET_MS:
+                render = asyncio.ensure_future(
+                    fetch_page(url, **{**fetch_kwargs, "wait_for_js": True, "timeout": budget, "cookies": handoff_cookies or None}),
+                )
+                browser_result = await _await_within(render, budget / 1000 + 1, keep_fallback=answered)
+            if browser_result and browser_result.html and not (curl_ok and _is_blocked(browser_result)):
+                if len(visible_text(browser_result.html)) > len(_visible):
                     result = browser_result
 
-    blocked = (result.challenge and result.challenge.detected) or result.status_code in (403, 406, 429)
-    if settings.fetch_escalation_retry and blocked and not result.used_browser:
-        # The whole first attempt (TLS rotation + browser escalation inside
-        # fetch_page) failed while blocked. One fresh-identity attempt: new TLS
-        # target, premium proxy tier if available, JS rendering forced.
-
-        from pawgrab.engine.fetcher import reset_host_identity
-
+    blocked = _is_blocked(result)
+    retry_floor = _MIN_RENDER_BUDGET_MS + reserve
+    if settings.fetch_escalation_retry and blocked and not result.used_browser and _remaining_ms(started, timeout) >= retry_floor:
         logger.warning("fetch_blocked_escalating", url=url, status=result.status_code)
         await reset_host_identity(url)
-        try:
-            esc_result = await fetch_page(
-                url,
-                **{**fetch_kwargs, "wait_for_js": True, "prefer_premium": True},
-            )
-        except Exception:
-            esc_result = None
-        esc_blocked = esc_result is None or ((esc_result.challenge and esc_result.challenge.detected) or esc_result.status_code in (403, 406, 429))
-        if not esc_blocked and len(esc_result.html or "") >= len(result.html or ""):
+        budget = _remaining_ms(started, timeout) - reserve
+        retry = asyncio.ensure_future(fetch_page(url, **{**fetch_kwargs, "wait_for_js": True, "prefer_premium": True, "timeout": budget}))
+        esc_result = await _await_within(retry, budget / 1000, keep_fallback=True)
+        if esc_result is not None and _better_retry(result, esc_result):
             result = esc_result
-    if hooks:
-        await hooks.fire("after_fetch", url=url, result=result)
+    scholarly_source: str | None = None
+    page_unusable = (result.challenge and result.challenge.detected) or (result.status_code or 0) >= 400 or not (result.html or result.content_bytes)
+    if doi_fallback and page_unusable:
+        record = await scholarly.fetch_record(url, timeout_s=max(2.0, min(6.0, _remaining_ms(started, timeout) / 1000)))
+        if record:
+            logger.info("scholarly_fallback_used", url=url, status=result.status_code, source=record.source)
+            scholarly_source = f"{record.source} (page returned HTTP {result.status_code})"
+            result = FetchResult(record.html, 200, record.url)
+            timed_out = False
+    if timed_out:
+        raise TimeoutError(f"Request timed out after {timeout}ms")
+    fetched_html = result.html
+    plugins_ok &= await _fire_hooks("after_fetch", hooks, url=url, result=result)
+    if result.html != fetched_html:
+        result.readability_html = None
     pdf_warning: str | None = None
     if result.content_bytes is not None:
-        text, pdf_warning = extract_pdf_text(result.content_bytes)
+        text, pdf_warning = await asyncio.to_thread(extract_pdf_text, result.content_bytes)
         if text:
-            result.html = pdf_text_to_html(text)
+            result.html = pdf_text_to_html(text, await asyncio.to_thread(pdf_title, result.content_bytes))
         elif pdf_warning:
             logger.warning("pdf_extraction_warning", url=url, warning=pdf_warning)
-    if hooks:
-        await hooks.fire("before_extract", url=url, html=result.html)
+    if result.content_bytes is None and result.html and 200 <= (result.status_code or 0) < 400:
+
+        async def _frame(frame_url: str, frame_timeout: int) -> str | None:
+            await guard_url(frame_url)
+            own_site = shares_credentials(url, frame_url)
+            r = await fetch_page(
+                frame_url,
+                wait_for_js=False,
+                timeout=frame_timeout,
+                proxy_pool=proxy_pool,
+                headers=headers if own_site else {k: v for k, v in (headers or {}).items() if not is_credential_header(k)},
+                cookies=cookies if own_site else None,
+            )
+            return r.html if 200 <= (r.status_code or 0) < 400 and not _is_blocked(r) else None
+
+        with_frames = await inline_content_iframes(result.html, result.url or url, _frame, _remaining_ms(started, timeout))
+        if with_frames != result.html:
+            result.html = with_frames
+            result.readability_html = None
+    plugins_ok &= await _fire_hooks("before_extract", hooks, url=url, html=result.html)
     content_kwargs = {
         "excluded_tags": excluded_tags,
         "excluded_selector": excluded_selector,
@@ -208,15 +412,18 @@ async def scrape_url(
         "content_filter": content_filter,
         "content_filter_query": content_filter_query,
     }
-    response = build_response(
+    response = await asyncio.to_thread(
+        build_response,
         result,
         formats=formats,
         include_metadata=include_metadata,
         citations=citations,
         fit_markdown_query=fit_markdown_query,
         fit_markdown_top_k=fit_markdown_top_k,
+        only_main_content=only_main_content,
         **content_kwargs,
     )
+    response.warnings.extend(request_warnings)
 
     if follow_next and response.markdown:
         await _stitch_next_pages(
@@ -226,13 +433,12 @@ async def scrape_url(
             limit=follow_next,
             browser_pool=browser_pool,
             proxy_pool=proxy_pool,
-            fetch_kwargs=fetch_kwargs,
+            fetch_kwargs={**fetch_kwargs, "timeout": min(timeout, settings.max_timeout)},
+            content_kwargs=content_kwargs,
         )
     if llm_ready and response.markdown:
         response.markdown = _clean_for_llm(response.markdown)
     if extract_media:
-        from pawgrab.engine.media import extract_all_media
-
         response.media = extract_all_media(result.html, result.url)
     if result.network_requests:
         response.network_requests = result.network_requests
@@ -246,8 +452,10 @@ async def scrape_url(
         response.websocket_messages = result.websocket_messages
     if include_metadata and response.metadata:
         response.metadata.retry_count = result.retry_count
-    if hooks:
-        await hooks.fire("after_extract", url=url, response=response)
+    if scholarly_source:
+        if response.metadata:
+            response.metadata.content_source = scholarly_source.split(" ")[0]
+        response.warnings.append(f"The page was blocked; content is the open publication record from {scholarly_source}.")
     if result.action_warnings:
         response.warnings.extend(result.action_warnings)
     if pdf_warning:
@@ -256,39 +464,31 @@ async def scrape_url(
         response.screenshot_base64 = base64.b64encode(result.screenshot_bytes).decode()
     if result.pdf_bytes:
         response.pdf_base64 = base64.b64encode(result.pdf_bytes).decode()
+    plugins_ok &= await _fire_hooks("after_extract", hooks, url=url, response=response)
     if monitor:
-        from pawgrab.engine.diff import compare_content, load_content, store_content
-
         text_content = response.markdown or response.text or ""
         await load_content(url)
         response.diff = compare_content(url, text_content)
         await store_content(url, text_content, ttl=monitor_ttl)
-    if monitor and result.screenshot_bytes:
-        from pawgrab.engine.diff import compare_screenshots
-
-        response.screenshot_diff = await compare_screenshots(url, result.screenshot_bytes, ttl=monitor_ttl)
+        if result.screenshot_bytes:
+            response.screenshot_diff = await compare_screenshots(url, result.screenshot_bytes, ttl=monitor_ttl)
 
     if session_id and result.cookies:
         try:
-            from pawgrab.engine.sessions import merge_cookies_for_session
-
-            await merge_cookies_for_session(session_id, result.cookies)
+            await sessions.merge_cookies_for_session(session_id, result.cookies, url=result.url or url)
         except Exception:
             pass
 
-    status = response.metadata.status_code if response.metadata else 200
-    if effective_cache_ttl > 0 and response.success and status < 400:
-        from pawgrab.engine.cache import set_cached
-
+    status = result.status_code or (response.metadata.status_code if response.metadata else 200)
+    if save and shareable and response.success:
+        save_later("scrape", url, response.model_dump())
+    if use_cache and plugins_ok and response.success and status < 400:
         await set_cached(url, cache_params, response.model_dump(), ttl=effective_cache_ttl)
 
-    # Write-through content index (F4) — best-effort, never blocks the scrape.
-    if response.success and status < 400 and response.markdown:
+    if response.success and status < 400 and response.markdown and shareable and plugins_ok:
         try:
-            from pawgrab.engine import index as _index
-
             title = response.metadata.title if response.metadata else ""
-            await _index.upsert(url, response.markdown, title or "")
+            await content_index.upsert(url, response.markdown, title or "")
         except Exception:
             pass
     return response
@@ -303,14 +503,9 @@ async def _stitch_next_pages(
     browser_pool: object | None,
     proxy_pool: object | None,
     fetch_kwargs: dict,
+    content_kwargs: dict | None = None,
 ) -> None:
-    """Follow rel="next" up to *limit* pages and append their markdown to *response*."""
-    from urllib.parse import urlparse
-
-    from pawgrab.engine.converter import convert
-    from pawgrab.engine.pagination import find_next_url
-    from pawgrab.utils.url_safety import SSRFError, assert_public_url
-
+    """Follow rel="next" links and append each page's markdown to the response."""
     limit = max(0, min(limit, 20))
     seen = {first_url}
     origin = urlparse(first_url).netloc
@@ -318,7 +513,8 @@ async def _stitch_next_pages(
     current = first_url
     pages_followed = 0
 
-    next_fetch_kwargs = {k: v for k, v in fetch_kwargs.items() if k not in ("actions",)}
+    css_scoped = any((content_kwargs or {}).get(k) for k in _SELECTOR_OPTIONS)
+    next_fetch_kwargs = {k: v for k, v in fetch_kwargs.items() if k != "actions" and not k.startswith("capture_")}
     for _ in range(limit):
         nxt = find_next_url(html, current)
         if not nxt or nxt in seen:
@@ -326,17 +522,20 @@ async def _stitch_next_pages(
 
         if urlparse(nxt).netloc != origin:
             break
-        try:
-            await assert_public_url(nxt)
-        except SSRFError:
-            break
         seen.add(nxt)
         try:
-            nresult = await fetch_page(nxt, **next_fetch_kwargs)
-        except Exception:
+            async with asyncio.timeout(fetch_kwargs["timeout"] / 1000):
+                await guard_url(nxt)
+                nresult = await fetch_page(nxt, **next_fetch_kwargs)
+        except Exception as exc:
+            response.warnings.append(f"Stopped following rel=next at {nxt}: {type(exc).__name__}")
             break
-        page_cleaned = extract_content(nresult.readability_html or nresult.html, url=nresult.url)
-        page_md = convert(page_cleaned.content_html, OutputFormat.MARKDOWN)
+        if _is_blocked(nresult) or (nresult.status_code or 0) >= 400:
+            response.warnings.append(f"Stopped following rel=next at {nxt}: HTTP {nresult.status_code}")
+            break
+        page_html = nresult.html if css_scoped else nresult.readability_html or nresult.html
+        page_cleaned = await asyncio.to_thread(extract_content, page_html, url=nresult.url, **(content_kwargs or {}))
+        page_md = await asyncio.to_thread(convert, page_cleaned.content_html, OutputFormat.MARKDOWN, base_url=nresult.url)
         if page_md.strip():
             response.markdown = (response.markdown or "") + "\n\n" + page_md
         html = nresult.html
@@ -360,8 +559,11 @@ def build_response(
     word_count_threshold: int | None = None,
     content_filter: str | None = None,
     content_filter_query: str | None = None,
+    only_main_content: bool = True,
 ) -> ScrapeResponse:
-    extraction_html = result.readability_html or result.html
+    scoped = bool(css_selector or excluded_selector or excluded_tags)
+    use_article = bool(result.readability_html) and only_main_content and not scoped
+    extraction_html = result.readability_html if use_article else result.html
     cleaned = extract_content(
         extraction_html,
         url=result.url,
@@ -372,13 +574,25 @@ def build_response(
         content_filter=content_filter,
         content_filter_query=content_filter_query,
     )
+    if (use_article or css_selector) and include_metadata:
+        page = extract_content(_head_html(result.html), url=result.url)
+        for field in ("title", "description", "language", "author", "publish_date"):
+            if getattr(page, field):
+                setattr(cleaned, field, getattr(page, field))
     warnings = []
+    if content_filter == "bm25" and not content_filter_query:
+        warnings.append("content_filter 'bm25' was not applied: it needs content_filter_query")
+    if warning := selector_warning(css_selector, cleaned.selector_match):
+        warnings.append(warning)
     if result.challenge and result.challenge.detected:
         warnings.append(result.challenge.detail)
+    if (result.status_code or 0) >= 400:
+        warnings.append(f"The page returned HTTP {result.status_code}")
     response = ScrapeResponse(success=True, url=result.url, warnings=warnings)
+    body_html = cleaned.content_html if only_main_content else extraction_html
     text_content = ""
     for fmt in formats:
-        converted = convert(cleaned.content_html, fmt)
+        converted = convert(body_html, fmt, base_url=result.url)
         match fmt:
             case OutputFormat.MARKDOWN:
                 md = converted
@@ -400,20 +614,19 @@ def build_response(
             case OutputFormat.XML:
                 response.xml_data = converted
     if not text_content:
-        text_content = convert(cleaned.content_html, OutputFormat.TEXT)
+        text_content = convert(body_html, OutputFormat.TEXT)
 
     stripped_text = text_content.strip()
-    if not result.used_browser and len(stripped_text) < 200:
-        from pawgrab.engine.detector import needs_js_rendering
-
-        if needs_js_rendering(result.html, url=result.url):
-            response.success = False
-            response.error = "Page requires JavaScript rendering; re-scrape with wait_for_js=true"
-            return response
-
-    if not result.used_browser:
+    failure = _failure_reason(result, stripped_text)
+    if failure:
+        response.success = False
+        response.error = failure
+        if result.challenge and result.challenge.detected:
+            response.markdown = response.html = response.text = response.json_data = response.csv_data = response.xml_data = None
+            text_content = ""
+    if not failure and not result.used_browser:
         text_lower = stripped_text.lower()
-        if any(p in text_lower for p in _SPA_SHELL_PATTERNS):
+        if (len(stripped_text) < 200 and needs_js_rendering(result.html, url=result.url)) or any(p in text_lower for p in _SPA_SHELL_PATTERNS):
             response.success = False
             response.error = "Page requires JavaScript rendering; re-scrape with wait_for_js=true"
             return response
@@ -427,21 +640,24 @@ def build_response(
             url=result.url,
             status_code=result.status_code,
             word_count=word_count(text_content),
+            token_count_estimate=estimate_tokens(text_content),
         )
-    if include_metadata and response.metadata:
-        from pawgrab.utils.tokens import estimate_tokens
-
-        response.metadata.token_count_estimate = estimate_tokens(text_content)
     return response
 
 
-def _clean_for_llm(markdown: str) -> str:
-    """Strip navigation links, image refs, HTML comments, and excess whitespace."""
-    import re
+_FENCED_CODE_RE = re.compile(r"(^[ \t]*(`{3,}|~{3,})[^\n]*\n.*?^[ \t]*\2[ \t]*$)", re.M | re.S)
+_LINK_TARGET = r"(?:<[^>\n]*>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+\"[^\"\n]*\")?"
 
-    markdown = re.sub(r"^\s*\[.*?\]\(#.*?\)\s*$", "", markdown, flags=re.MULTILINE)
-    markdown = re.sub(r"!\[([^\]]*)\]\([^\)]+\)", r"\1", markdown)
-    markdown = re.sub(r"\n{3,}", "\n\n", markdown)
-    markdown = re.sub(r"<!--.*?-->", "", markdown, flags=re.DOTALL)
-    markdown = re.sub(r"\[([^\]]*)\]\(\s*\)", r"\1", markdown)
-    return markdown.strip()
+
+def _clean_for_llm(markdown: str) -> str:
+    """Strip in-page links, image URLs, HTML comments and blank lines outside code blocks."""
+    parts = _FENCED_CODE_RE.split(markdown)
+    return "".join(part if i % 3 == 1 else _clean_prose(part) for i, part in enumerate(parts) if i % 3 != 2).strip()
+
+
+def _clean_prose(text: str) -> str:
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    text = re.sub(r"^[ \t]*\[[^\]\n]*\]\(#[^)\n]*\)[ \t]*$", "", text, flags=re.M)
+    text = re.sub(rf"!\[([^\]\n]*)\]\({_LINK_TARGET}\)", r"\1", text)
+    text = re.sub(r"\[([^\]\n]*)\]\(\s*\)", r"\1", text)
+    return re.sub(r"\n{3,}", "\n\n", text)
