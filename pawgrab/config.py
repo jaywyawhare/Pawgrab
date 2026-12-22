@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     )
     browser_cdp_url: str = Field(
         default="",
-        description="CDP endpoint of an externally-run patched Chromium (e.g. CloakBrowser) to connect to instead of launching locally; empty = launch locally",
+        description="CDP endpoint of an externally-run patched Chromium to connect to instead of launching locally; empty = launch locally",
     )
     browser_cdp_timeout_ms: int = Field(default=30000, ge=1000, le=120000)
     browser_standby_recycle: bool = True

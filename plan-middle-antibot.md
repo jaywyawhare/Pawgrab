@@ -1,8 +1,8 @@
-# CloakBrowser Feature Parity — Plan / Middle State
+# Anti-bot Features — Plan / Middle State
 
 Branch: `fix/extraction-and-antibot` · Local only (not pushed) · 765 tests passing
 
-Goal: implement all CloakBrowser anti-bot features into Pawgrab's engine.
+Goal: implement the full set of anti-bot features in Pawgrab's engine.
 
 ---
 
@@ -10,7 +10,7 @@ Goal: implement all CloakBrowser anti-bot features into Pawgrab's engine.
 
 | SHA | Message |
 |-----|---------|
-| `f12fb16` | antibot: cloakbrowser-style seeded fingerprints, geoip proxy coherence, and human input emulation |
+| `f12fb16` | antibot: seeded fingerprints, geoip proxy coherence, and human input emulation |
 | `9acb40f` | antibot: seed the shared browser context from one coherent fingerprint profile |
 
 ---
@@ -19,21 +19,21 @@ Goal: implement all CloakBrowser anti-bot features into Pawgrab's engine.
 
 ### New modules
 
-- **`pawgrab/engine/fingerprint.py`** — CloakBrowser `--fingerprint=seed`.
+- **`pawgrab/engine/fingerprint.py`** — Seeded fingerprints.
   `build_profile(seed)` draws one *coherent* Safari/macOS identity from a single
   seeded RNG: viewport ↔ screen ↔ GPU ↔ hardware_concurrency ↔ device_memory ↔
   UA ↔ timezone ↔ locale. Non-zero seed = stable identity across runs; `0`/`None`
-  = fresh random (range 10000–99999, matching CloakBrowser). String seeds
+  = fresh random (range 10000–99999). String seeds
   (e.g. `session_id`) hash deterministically.
 
-- **`pawgrab/engine/geoip.py`** — CloakBrowser `geoip=True`.
+- **`pawgrab/engine/geoip.py`** — Proxy geo coherence.
   `resolve_proxy_geo(proxy)` makes one curl_cffi call *through the proxy* to
   ip-api.com → aligns browser timezone / locale / geolocation / Accept-Language
   to the proxy exit IP. Cached per-proxy (1 h TTL), lock-guarded, best-effort
   (returns `None` on failure so a fetch never blocks). Country→locale table keeps
   language plausible (e.g. BR keeps en-US primary but offers pt-BR).
 
-- **`pawgrab/engine/humanize.py`** — CloakBrowser `humanize=True`.
+- **`pawgrab/engine/humanize.py`** — Human input emulation.
   `human_move` (cubic-Bézier path + ease-in-out + overshoot), `human_click`
   (move → down → hold → up), `human_type` (per-char delays, self-correcting
   typos, thinking pauses), `human_scroll` (accelerate→cruise→decelerate wheel).
@@ -80,7 +80,7 @@ TLS impersonation (JA3/JA4).
 
 ## The one irreducible gap (cannot implement in code)
 
-CloakBrowser ships a **recompiled Chromium binary — 66 C++ source-level patches**.
+The alternative is a **recompiled Chromium binary with C++ source-level patches**.
 Fingerprints baked in at compile time have no JS-injection seam. Pawgrab uses
 Patchright *runtime JS stealth*, which is structurally one tier below and always
 will be (property-descriptor tells, `Function.prototype.toString` leaks, timing).
@@ -90,10 +90,10 @@ the same infra-bound ceiling already documented for CF-solving and fetch coverag
 code changes do not cross it.
 
 **Update — the connect seam is now built.** `PAWGRAB_BROWSER_CDP_URL` makes the pool
-`connect_over_cdp` to an externally-run patched Chromium (e.g. CloakBrowser) instead
+`connect_over_cdp` to an externally-run patched Chromium instead
 of launching Patchright locally; every request then runs through a fresh context on
 that browser with Pawgrab's JS stealth + seeded fingerprint layered on top. This does
-not itself add the 66 C++ patches — the operator must run the patched binary — but the
+not itself add the C++ patches — the operator must run the patched binary — but the
 Python side no longer blocks it. Per-context proxy can't be applied over CDP (the
 remote browser's proxy is fixed at its own launch); Pawgrab logs and skips it.
 
@@ -102,14 +102,13 @@ remote browser's proxy is fixed at its own launch); Pawgrab logs and skips it.
 ## Remaining / optional (not done — decide before doing)
 
 1. **Adopt a fingerprint-patched Chromium binary** (the real moat). ✅ **code seam
-   done** — set `PAWGRAB_BROWSER_CDP_URL` to a running CloakBrowser's CDP endpoint and
+   done** — set `PAWGRAB_BROWSER_CDP_URL` to a running patched browser's CDP endpoint and
    the pool connects over `connect_over_cdp` instead of launching locally. What remains
    is purely operational: run the patched binary (separately, e.g. in Docker) and point
    Pawgrab at it. No further Python needed.
 
-2. **Humanize tuning knobs** — CloakBrowser exposes `human_config`
-   (`mistype_chance`, `typing_delay`, `idle_between_actions`) and presets
-   (`default`/`careful`). Pawgrab has these as module constants; could lift to
+2. **Humanize tuning knobs** — mistype chance, typing delay and idle time
+   between actions, plus presets. Pawgrab has these as module constants; could lift to
    config if per-request control is wanted. Low value unless requested.
 
 3. **WebRTC public-IP spoof** — ✅ handled: proxied-only UDP flags + a JS

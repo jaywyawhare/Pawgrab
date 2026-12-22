@@ -21,7 +21,7 @@ def test_string_seed_is_deterministic():
     assert build_profile("session-abc") != build_profile("session-xyz")
 
 
-def test_random_seed_in_cloakbrowser_range():
+def test_random_seed_in_five_digit_range():
     for _ in range(20):
         p = build_profile(None)
         assert 10_000 <= p.seed <= 99_999
