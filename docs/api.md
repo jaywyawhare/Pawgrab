@@ -4,8 +4,6 @@ All endpoints are at the API root, without a version prefix. A running server al
 
 Set `PAWGRAB_API_KEY` to require `Authorization: Bearer <key>`. Only `/health`, `/status`, `/dashboard`, `/docs`, `/redoc` and `/openapi.json` work without the key.
 
-The `/v2` routes imitate Firecrawl's API; see [Firecrawl compatibility](firecrawl-compat.md).
-
 ---
 
 ## Error Responses
@@ -347,8 +345,7 @@ With `PAWGRAB_WEBHOOK_SECRET` set, every delivery is signed:
 | Header | Value |
 |---|---|
 | `X-Pawgrab-Timestamp` | Unix time of this delivery attempt |
-| `X-Pawgrab-Signature-V2` | `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the raw body |
-| `X-Pawgrab-Signature` | `sha256=` and the HMAC-SHA256 of the body alone. Kept for older receivers; it does not stop someone from sending a captured delivery again |
+| `X-Pawgrab-Signature` | `sha256=` and the HMAC-SHA256 of the timestamp, a dot and the raw body |
 
 Check the signature on the raw body and refuse old timestamps:
 
@@ -361,7 +358,7 @@ def is_genuine(headers, body: bytes, secret: str) -> bool:
     if not timestamp.isdigit() or abs(time.time() - int(timestamp)) > 300:
         return False
     expected = "sha256=" + hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, headers.get("X-Pawgrab-Signature-V2", ""))
+    return hmac.compare_digest(expected, headers.get("X-Pawgrab-Signature", ""))
 ```
 
 ---

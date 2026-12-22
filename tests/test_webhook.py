@@ -111,29 +111,6 @@ async def test_webhook_payload_shape():
     }
 
 
-async def test_webhook_hmac_signature(monkeypatch):
-    monkeypatch.setattr(settings, "webhook_secret", "s3cr3t")
-    mock_resp = MagicMock()
-    mock_resp.status_code = 200
-    captured = {}
-
-    async def capture_post(url, **kwargs):
-        captured["data"] = kwargs["data"]
-        captured["headers"] = kwargs["headers"]
-        return mock_resp
-
-    with patch("pawgrab.engine.webhook.AsyncSession") as mock_session:
-        session_instance = AsyncMock()
-        session_instance.post = capture_post
-        mock_session.return_value.__aenter__ = AsyncMock(return_value=session_instance)
-        mock_session.return_value.__aexit__ = AsyncMock(return_value=False)
-        await send_webhook("https://hook.test", job_id="j", job_type="crawl", status="completed")
-
-    sig = captured["headers"]["X-Pawgrab-Signature"]
-    expected = "sha256=" + hmac.new(b"s3cr3t", captured["data"], hashlib.sha256).hexdigest()
-    assert sig == expected
-
-
 async def test_webhook_blocks_ssrf():
     result = await send_webhook("http://169.254.169.254/", job_id="j", job_type="crawl", status="completed")
     assert result is False
@@ -185,7 +162,7 @@ async def test_webhook_signs_a_timestamp_for_each_attempt(monkeypatch):
     assert [h["X-Pawgrab-Timestamp"] for h, _ in sent] == ["1000", "1003"]
     for headers, body in sent:
         signed = headers["X-Pawgrab-Timestamp"].encode() + b"." + body
-        assert headers["X-Pawgrab-Signature-V2"] == "sha256=" + hmac.new(b"s3cr3t", signed, hashlib.sha256).hexdigest()
+        assert headers["X-Pawgrab-Signature"] == "sha256=" + hmac.new(b"s3cr3t", signed, hashlib.sha256).hexdigest()
 
 
 async def test_unsigned_webhook_has_no_signature_headers():

@@ -53,8 +53,7 @@ async def send_webhook(
         if settings.webhook_secret:
             timestamp = str(int(time.time()))
             headers["X-Pawgrab-Timestamp"] = timestamp
-            headers["X-Pawgrab-Signature-V2"] = _signature(f"{timestamp}.".encode() + body)
-            headers["X-Pawgrab-Signature"] = _signature(body)
+            headers["X-Pawgrab-Signature"] = _signature(f"{timestamp}.".encode() + body)
         try:
             await assert_public_url(webhook_url)
             async with AsyncSession() as session:
