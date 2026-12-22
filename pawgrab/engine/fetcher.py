@@ -1,19 +1,26 @@
-"""Page fetcher: curl_cffi with TLS impersonation, Playwright fallback."""
-
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import random
 import re
 import time
+from dataclasses import KW_ONLY, dataclass
+from email.utils import parsedate_to_datetime
+from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import structlog
-from curl_cffi import CurlHttpVersion
+from curl_cffi import CurlHttpVersion, CurlOpt
 from curl_cffi.requests import AsyncSession
-from curl_cffi.requests.exceptions import DNSError, SSLError
+from curl_cffi.requests.cookies import CurlMorsel
+from curl_cffi.requests.exceptions import DNSError, RequestException, SSLError, TooManyRedirects
+from curl_cffi.requests.exceptions import Timeout as CurlTimeout
 
 from pawgrab.config import settings
+from pawgrab.engine import captcha_solver
+from pawgrab.engine.actions import run_actions
 from pawgrab.engine.antibot import (
     ChallengeDetection,
     detect_challenge,
@@ -21,9 +28,33 @@ from pawgrab.engine.antibot import (
     random_referer,
     targets_for_platform,
 )
+from pawgrab.engine.browser import (
+    BLOCKED_MEDIA_TYPES,
+    IFRAME_INLINE_JS,
+    OVERLAY_REMOVAL_JS,
+    SCROLL_TO_BOTTOM_JS,
+    SHADOW_DOM_FLATTEN_JS,
+    assert_public_server,
+    close_quietly,
+    goto_public,
+    solve_cloudflare,
+)
 from pawgrab.engine.detector import needs_js_rendering
+from pawgrab.engine.humanize import human_scroll
+from pawgrab.engine.metrics import metrics
 from pawgrab.engine.pdf_extractor import is_pdf_content
-from pawgrab.utils.url_safety import assert_public_url
+from pawgrab.engine.proxy_pool import ProxyPool
+from pawgrab.utils.text import visible_text
+from pawgrab.utils.url_safety import (
+    REDIRECT_STATUS,
+    SSRFError,
+    assert_public_peer,
+    assert_public_url,
+    get_public,
+    is_credential_header,
+    redact_url_creds,
+    shares_credentials,
+)
 
 logger = structlog.get_logger()
 
@@ -36,10 +67,7 @@ _BROWSER_SOLVABLE_CHALLENGES = frozenset(
         "cloudflare_interstitial",
     }
 )
-
 _SOLVER_REQUIRED_CHALLENGES = frozenset({"recaptcha", "hcaptcha"})
-
-
 _COOKIE_SOLVABLE_CHALLENGES = frozenset({"datadome", "imperva", "aws_waf", "perimeterx", "akamai"})
 
 
@@ -48,16 +76,11 @@ def _is_browser_solvable(challenge) -> bool:
         return False
     if challenge.challenge_type in _BROWSER_SOLVABLE_CHALLENGES:
         return True
-
-    if challenge.challenge_type in _SOLVER_REQUIRED_CHALLENGES or challenge.challenge_type in _COOKIE_SOLVABLE_CHALLENGES:
-        from pawgrab.engine.captcha_solver import get_solver
-
-        return get_solver().available
-    return False
+    return challenge.challenge_type in _SOLVER_REQUIRED_CHALLENGES | _COOKIE_SOLVABLE_CHALLENGES and captcha_solver.get_solver().available
 
 
 async def _backoff(attempt: int) -> None:
-    """Exponential backoff with jitter between retry attempts."""
+    """Wait longer, with jitter, before each further retry."""
     if attempt <= 1:
         return
     delay = min(2 ** (attempt - 1) + random.uniform(0, 1), 10.0)
@@ -81,17 +104,19 @@ _BLOCKED_HEADERS = frozenset(
 )
 
 
+_CONTROL_CHARS_RE = re.compile(r"[\r\n\0]")
+
+
 def _sanitize_headers(headers: dict[str, str] | None) -> dict[str, str] | None:
-    """Strip dangerous headers that could enable SSRF or request smuggling."""
+    """Drop headers that could enable SSRF or request smuggling."""
     if not headers:
         return headers
-    return {k: v for k, v in headers.items() if k.lower() not in _BLOCKED_HEADERS}
+    return {k: v for k, v in headers.items() if k.lower() not in _BLOCKED_HEADERS and not _CONTROL_CHARS_RE.search(f"{k}{v}")}
 
 
+_MAX_BODY_BYTES = 100 * 1024 * 1024
 _MAX_SESSIONS = 12
 _MAX_HOST_TARGETS = 2000
-
-
 _MAX_CAPTURE_ENTRIES = 5000
 _sessions: dict[str, AsyncSession] = {}
 _session_lock = asyncio.Lock()
@@ -100,44 +125,33 @@ _host_targets_lock = asyncio.Lock()
 
 
 async def _impersonate_for_host(host: str) -> str:
-    """Pin a TLS fingerprint per-host for connection reuse.
-    Starts from the platform identity (Safari by default) so the fingerprint
-    matches both the Playwright fallback path and ``fingerprint_platform`` —
-    prevents anti-bot systems from seeing two browser families from the same IP
-    when curl escalates to headless.
-    """
+    """The TLS target pinned to a host, drawn from the platform the browser fallback also claims."""
     async with _host_targets_lock:
         if host not in _host_targets:
             if len(_host_targets) >= _MAX_HOST_TARGETS:
-                oldest = next(iter(_host_targets))
-                del _host_targets[oldest]
-            candidates = targets_for_platform(settings.fingerprint_platform)
-            _host_targets[host] = random.choice(candidates)
+                del _host_targets[next(iter(_host_targets))]
+            _host_targets[host] = random.choice(targets_for_platform(settings.fingerprint_platform))
         return _host_targets[host]
 
 
 async def reset_host_identity(url: str) -> None:
-    """Forget the pinned TLS target, warm-up state and cooldown for this URL's
-    host so the next attempt draws a fresh impersonate identity instead of
-    repeating the one that was just blocked."""
+    """Forget a blocked host's TLS target, warm-up and cooldown so the next attempt looks new."""
     netloc = urlparse(url).netloc
     async with _host_targets_lock:
         _host_targets.pop(netloc, None)
     _WARMED_HOSTS.pop(netloc, None)
+    _WARM_COOKIES.pop(netloc, None)
     async with _cooldown_lock:
         _HOST_COOLDOWNS.pop(netloc, None)
         _HOST_BLOCK_STREAKS.pop(netloc, None)
 
 
 async def _get_session(impersonate: str, proxy: str | None = None) -> AsyncSession:
-    """Get or create a persistent AsyncSession for the given impersonate target.
-
-    When a specific proxy is given, a fresh (non-cached) session is returned
-    so retry attempts can rotate through different proxies.
-    """
+    """The shared session for a TLS target, or a new one when a proxy is given."""
     session_kwargs: dict = {
         "impersonate": impersonate,
         "timeout": settings.max_timeout / 1000,
+        "curl_options": {CurlOpt.MAXFILESIZE_LARGE: _MAX_BODY_BYTES},
     }
     if settings.http3:
         session_kwargs["http_version"] = CurlHttpVersion.V3ONLY
@@ -153,32 +167,56 @@ async def _get_session(impersonate: str, proxy: str | None = None) -> AsyncSessi
         if existing is not None:
             return existing
         if len(_sessions) >= _MAX_SESSIONS:
-            oldest_key = next(iter(_sessions))
-            _sessions.pop(oldest_key, None)
+            del _sessions[next(iter(_sessions))]
         session = AsyncSession(**session_kwargs)
         _sessions[impersonate] = session
         return session
 
 
+def _request_session(base, impersonate: str, proxied: bool):
+    """A session with its own cookie jar on the shared connections, so logins never reach other callers."""
+    if proxied or not isinstance(base, AsyncSession):
+        return base
+    kwargs: dict = {"impersonate": impersonate, "timeout": base.timeout, "curl_options": base.curl_options, "async_curl": base.acurl}
+    if settings.http3:
+        kwargs["http_version"] = CurlHttpVersion.V3ONLY
+    return AsyncSession(**kwargs)
+
+
+def _site_hosts(host: str) -> list[str]:
+    """A host with and without ``www.``; IP addresses and single-label names have only one form."""
+    bare = host.removeprefix("www.")
+    if "." not in bare or ":" in bare or bare.replace(".", "").isdigit():
+        return [host]
+    return [bare, f"www.{bare}"]
+
+
+def _seed_cookies(session, url: str, cookies: dict[str, str] | None) -> dict[str, str] | None:
+    """Scope caller cookies to the requested site; returns them when the session has no jar."""
+    if not cookies or not isinstance(session, AsyncSession):
+        return cookies
+    hosts = _site_hosts(urlparse(url).hostname or "")
+    for name, value in cookies.items():
+        secure = name.startswith(("__Secure-", "__Host-"))
+        for h in hosts:
+            session.cookies.jar.set_cookie(CurlMorsel(name=name, value=value, hostname=h, secure=secure).to_cookiejar_cookie())
+    return None
+
+
 async def close_sessions():
-    """Close all persistent sessions. Called on shutdown."""
+    """Close all shared sessions at shutdown."""
     async with _session_lock:
         for session in _sessions.values():
-            try:
-                await session.close()
-            except Exception:
-                pass
+            await close_quietly(session)
         _sessions.clear()
     async with _host_targets_lock:
         _host_targets.clear()
 
 
 _WARMED_HOSTS: dict[str, float] = {}
+_WARM_COOKIES: dict[str, dict[str, str]] = {}
 _WARM_TTL_SECONDS = 900
 
-# Per-host adaptive cooldown: immediately re-hitting a host that just flagged
-# us is the fastest route to a permanent ban, so blocks put the host (not the
-# request) into a shared cooling-off period.
 
 _RATE_LIMIT_STATUSES = frozenset({429, 503})
 _RATE_LIMIT_MAX_RETRIES = 2
@@ -186,15 +224,15 @@ _COOLDOWN_BASE_S = 5.0
 _COOLDOWN_CAP_S = 120.0
 _COOLDOWN_APPLY_CAP_S = 15.0
 
-_HOST_COOLDOWNS: dict[str, float] = {}  # netloc -> monotonic time cooldown ends
-_HOST_BLOCK_STREAKS: dict[str, int] = {}  # netloc -> consecutive blocked responses
+_HOST_COOLDOWNS: dict[str, float] = {}
+_HOST_BLOCK_STREAKS: dict[str, int] = {}
 _cooldown_lock = asyncio.Lock()
 
 
 async def _penalize_host(host: str, retry_after: float | None = None) -> None:
-    """Put a host into cooldown after a blocked response."""
+    """Put a host into cooldown after a blocked response, longer each time."""
     async with _cooldown_lock:
-        streak = _HOST_BLOCK_STREAKS.get(host, 0) + 1
+        streak = min(_HOST_BLOCK_STREAKS.get(host, 0) + 1, 16)
         _HOST_BLOCK_STREAKS[host] = streak
         seconds = min(_COOLDOWN_BASE_S * (2 ** (streak - 1)), _COOLDOWN_CAP_S)
         if retry_after:
@@ -202,6 +240,10 @@ async def _penalize_host(host: str, retry_after: float | None = None) -> None:
         until = time.monotonic() + seconds
         if until > _HOST_COOLDOWNS.get(host, 0.0):
             _HOST_COOLDOWNS[host] = until
+        while len(_HOST_BLOCK_STREAKS) > _MAX_HOST_TARGETS:
+            oldest = next(iter(_HOST_BLOCK_STREAKS))
+            del _HOST_BLOCK_STREAKS[oldest]
+            _HOST_COOLDOWNS.pop(oldest, None)
 
 
 async def _reward_host(host: str) -> None:
@@ -216,102 +258,91 @@ async def _host_cooldown_remaining(host: str) -> float:
         return max(0.0, _HOST_COOLDOWNS.get(host, 0.0) - time.monotonic())
 
 
-async def _warm_session(url: str, impersonate: str, proxy: str | None) -> dict[str, str]:
-    """Fetch the origin root before a deep URL so CDN/anti-bot cookies
-    (``__cf_bm``, ``__ddg2``, …) already exist — a cold first hit on an article
-    URL is a classic bot pattern.  Cached per-host with a TTL; best-effort.
-    """
+async def _warm_session(url: str, impersonate: str, proxy: str | None, timeout: float = 10.0) -> dict[str, str]:
+    """Visit the site's root before a deep URL, so its anti-bot cookies exist; cached per host."""
     parsed = urlparse(url)
     if parsed.path in ("", "/"):
         return {}
     now = time.monotonic()
-    if now - _WARMED_HOSTS.get(parsed.netloc, 0.0) < _WARM_TTL_SECONDS:
-        return {}
+    if parsed.netloc in _WARMED_HOSTS and now - _WARMED_HOSTS[parsed.netloc] < _WARM_TTL_SECONDS:
+        return dict(_WARM_COOKIES.get(parsed.netloc, {}))
     _WARMED_HOSTS[parsed.netloc] = now
     if len(_WARMED_HOSTS) > _MAX_HOST_TARGETS:
         oldest = min(_WARMED_HOSTS, key=_WARMED_HOSTS.get)
         del _WARMED_HOSTS[oldest]
+        _WARM_COOKIES.pop(oldest, None)
+    session = None
     try:
-        session = await _get_session(impersonate, proxy=proxy)
-        resp = await session.get(
-            f"{parsed.scheme}://{parsed.netloc}/",
-            timeout=min(settings.max_timeout / 1000, 10),
-            allow_redirects=True,
-        )
-        cookies = {k: v for k, v in resp.cookies.items()} if hasattr(resp, "cookies") else {}
+        session = _request_session(await _get_session(impersonate, proxy=proxy), impersonate, bool(proxy))
+        resp = await get_public(session, f"{parsed.scheme}://{parsed.netloc}/", timeout=min(settings.max_timeout / 1000, 10, timeout))
+        cookies = dict(resp.cookies.items()) if hasattr(resp, "cookies") else {}
         if cookies:
             logger.debug("session_warmed", host=parsed.netloc, cookies=len(cookies))
+            _WARM_COOKIES[parsed.netloc] = dict(cookies)
         return cookies
     except Exception as exc:
         logger.debug("session_warm_failed", host=parsed.netloc, error=str(exc))
         return {}
+    finally:
+        if session is not None:
+            await close_quietly(session)
 
 
+async def _pick_proxy(pool, *, premium: bool = False):
+    """A proxy from *pool*, or None when it holds none; an unhealthy one beats going direct."""
+    if pool is None:
+        return None
+    entry = await pool.get_proxy(premium=True) if premium else None
+    entry = entry or await pool.get_proxy()
+    if entry is None and isinstance(pool, ProxyPool):
+        entry = pool.last_resort()
+        if entry is not None:
+            logger.warning("proxy_pool_unhealthy_reusing", proxy=redact_url_creds(entry.url))
+    return entry
+
+
+def _report_proxy(entry, exc: Exception | None = None, *, browser: bool = False) -> None:
+    """Record how a proxy did. Failures the target caused do not take the proxy out."""
+    if entry is None:
+        return
+    if exc is None:
+        entry.mark_success()
+        return
+    if browser:
+        proxy_fault = is_proxy_error(exc) or isinstance(exc, TimeoutError)
+    else:
+        proxy_fault = not isinstance(exc, DNSError | SSLError | TooManyRedirects | UnsupportedContentError | SSRFError)
+    if proxy_fault:
+        entry.mark_failure(is_timeout=isinstance(exc, TimeoutError) or is_proxy_error(exc), backoff_seconds=settings.proxy_backoff_seconds)
+
+
+@dataclass(slots=True, eq=False, repr=False)
 class FetchResult:
-    __slots__ = (
-        "html",
-        "status_code",
-        "url",
-        "used_browser",
-        "challenge",
-        "resp_headers",
-        "cookies",
-        "screenshot_bytes",
-        "pdf_bytes",
-        "content_bytes",
-        "action_warnings",
-        "network_requests",
-        "console_logs",
-        "mhtml_data",
-        "ssl_info",
-        "retry_count",
-        "websocket_messages",
-        "trace_path",
-        "readability_html",
-    )
+    html: str
+    status_code: int
+    url: str
+    _: KW_ONLY
+    used_browser: bool = False
+    challenge: ChallengeDetection | None = None
+    resp_headers: dict[str, str] | None = None
+    cookies: dict[str, str] | None = None
+    screenshot_bytes: bytes | None = None
+    pdf_bytes: bytes | None = None
+    content_bytes: bytes | None = None
+    action_warnings: list[str] | None = None
+    network_requests: list[dict] | None = None
+    console_logs: list[dict] | None = None
+    mhtml_data: bytes | None = None
+    ssl_info: dict | None = None
+    retry_count: int = 0
+    websocket_messages: list[dict] | None = None
+    trace_path: str | None = None
+    readability_html: str | None = None
 
-    def __init__(
-        self,
-        html: str,
-        status_code: int,
-        url: str,
-        *,
-        used_browser: bool = False,
-        challenge: ChallengeDetection | None = None,
-        resp_headers: dict[str, str] | None = None,
-        cookies: dict[str, str] | None = None,
-        screenshot_bytes: bytes | None = None,
-        pdf_bytes: bytes | None = None,
-        content_bytes: bytes | None = None,
-        action_warnings: list[str] | None = None,
-        network_requests: list[dict] | None = None,
-        console_logs: list[dict] | None = None,
-        mhtml_data: bytes | None = None,
-        ssl_info: dict | None = None,
-        retry_count: int = 0,
-        websocket_messages: list[dict] | None = None,
-        trace_path: str | None = None,
-        readability_html: str | None = None,
-    ):
-        self.html = html
-        self.status_code = status_code
-        self.url = url
-        self.used_browser = used_browser
-        self.challenge = challenge
-        self.resp_headers = resp_headers or {}
-        self.cookies = cookies or {}
-        self.screenshot_bytes = screenshot_bytes
-        self.pdf_bytes = pdf_bytes
-        self.content_bytes = content_bytes
-        self.action_warnings = action_warnings or []
-        self.network_requests = network_requests
-        self.console_logs = console_logs
-        self.mhtml_data = mhtml_data
-        self.ssl_info = ssl_info
-        self.retry_count = retry_count
-        self.websocket_messages = websocket_messages
-        self.trace_path = trace_path
-        self.readability_html = readability_html
+    def __post_init__(self) -> None:
+        self.resp_headers = self.resp_headers or {}
+        self.cookies = self.cookies or {}
+        self.action_warnings = self.action_warnings or []
 
 
 async def fetch_page(
@@ -340,25 +371,19 @@ async def fetch_page(
     enable_trace: bool = False,
     prefer_premium: bool = False,
 ) -> FetchResult:
-    """Fetch a page via curl_cffi (with TLS impersonation) or Playwright.
-
-    Escalation chain:
-      1. Safari TLS fingerprint via curl_cffi  (default, ~70 % of the time)
-      2. If challenged → retry with a *different browser family* (switches
-         the entire TLS stack — JA3 hash, cipher ordering, HTTP/2 framing)
-      3. If still challenged → escalate to headless Playwright
-
-    ``prefer_premium`` selects the residential/mobile proxy tier first instead
-    of the standard tier.
+    """Fetch a page over HTTP, escalating to another TLS target and then the browser when it is blocked.
+    @param timeout int - milliseconds for the whole fetch, retries included
+    @param prefer_premium bool - start with the residential proxies
     """
     timeout = min(timeout, settings.max_timeout)
+    fetch_started = time.monotonic()
+
+    def _left_ms() -> int:
+        return timeout - int((time.monotonic() - fetch_started) * 1000)
+
     headers = _sanitize_headers(headers)
-    proxy_entry = None
-    proxy_url: str | None = None
-    if proxy_pool is not None:
-        proxy_entry = await proxy_pool.get_proxy(premium=True) if prefer_premium else await proxy_pool.get_proxy()
-        if proxy_entry is not None:
-            proxy_url = proxy_entry.url
+    proxy_entry = await _pick_proxy(proxy_pool, premium=prefer_premium)
+    proxy_url: str | None = proxy_entry.url if proxy_entry is not None else None
     _browser_kwargs = dict(
         timeout=timeout,
         pool=browser_pool,
@@ -379,16 +404,26 @@ async def fetch_page(
         session_id=session_id,
         enable_trace=enable_trace,
     )
+
+    async def _browse(entry) -> FetchResult:
+        try:
+            result = await _fetch_with_browser(url, **_browser_kwargs)
+        except Exception as exc:
+            _report_proxy(entry, exc, browser=True)
+            raise
+        _report_proxy(entry)
+        return result
+
     if actions and browser_pool is not None:
-        return await _fetch_with_browser(url, actions=actions, **_browser_kwargs)
-    needs_browser = capture_screenshot or capture_pdf or text_mode or scroll_to_bottom or capture_network or capture_console or capture_mhtml or geolocation
-    if needs_browser and browser_pool is not None:
-        return await _fetch_with_browser(url, **_browser_kwargs)
-    if wait_for_js is True and browser_pool is not None:
-        return await _fetch_with_browser(url, **_browser_kwargs)
-    if headers is None:
-        headers = {}
-    if "Referer" not in headers and "referer" not in headers:
+        _browser_kwargs["actions"] = actions
+        return await _browse(proxy_entry)
+    needs_browser = (
+        capture_screenshot or capture_pdf or text_mode or scroll_to_bottom or capture_network or capture_console or capture_mhtml or capture_ssl or capture_websocket or geolocation
+    )
+    if (needs_browser or wait_for_js is True) and browser_pool is not None:
+        return await _browse(proxy_entry)
+    headers = dict(headers or {})
+    if not any(k.lower() == "referer" for k in headers):
         ref = random_referer()
         if ref:
             headers["Referer"] = ref
@@ -397,44 +432,39 @@ async def fetch_page(
     first_target = settings.impersonate or await _impersonate_for_host(host)
     cooldown = await _host_cooldown_remaining(host)
     if cooldown > 0:
-        wait = min(cooldown, _COOLDOWN_APPLY_CAP_S)
+        wait = min(cooldown, _COOLDOWN_APPLY_CAP_S, timeout / 3000)
         logger.info("host_cooldown_wait", url=url, seconds=round(wait, 1))
         await asyncio.sleep(wait)
-    if settings.session_warming:
-        warm_cookies = await _warm_session(url, first_target, proxy_url)
-        if warm_cookies:
-            headers = dict(headers or {}) if headers else {}
-            cookies = {**warm_cookies, **(cookies or {})}
+    if settings.session_warming and not cookies and not any(is_credential_header(k) for k in headers):
+        warm_cookies = await _warm_session(url, first_target, proxy_url, timeout / 4000)
+        cookies = warm_cookies or cookies
     dns_retries = 2
-    for _dns_attempt in range(1, dns_retries + 2):
+    dropped = False
+    for _dns_attempt in range(1, dns_retries + 3):
         try:
             result = await _fetch_with_curl(
                 url,
-                timeout=timeout,
+                timeout=max(1_000, _left_ms()),
                 impersonate=first_target,
                 headers=headers,
                 cookies=cookies,
                 proxy=proxy_url,
             )
-            if proxy_entry is not None:
-                proxy_entry.mark_success()
+            _report_proxy(proxy_entry)
             break
         except DNSError as exc:
-            if proxy_entry is not None:
-                proxy_entry.mark_failure(
-                    is_timeout=False,
-                    backoff_seconds=settings.proxy_backoff_seconds,
-                )
             if _dns_attempt > dns_retries:
                 raise
-            await _backoff(_dns_attempt + 1)
+            await asyncio.sleep(0.5 * _dns_attempt)
             logger.warning("dns_error_retry", url=url, attempt=_dns_attempt, error=str(exc))
         except Exception as exc:
-            if proxy_entry is not None:
-                proxy_entry.mark_failure(
-                    is_timeout=is_proxy_error(exc),
-                    backoff_seconds=settings.proxy_backoff_seconds,
-                )
+            if not dropped and _is_dropped_connection(exc) and _left_ms() > 2_000:
+                dropped = True
+                retries += 1
+                await asyncio.sleep(0.3)
+                logger.info("dropped_connection_retry", url=url, error=str(exc))
+                continue
+            _report_proxy(proxy_entry, exc)
             raise
     challenge = _check_challenge(result)
     if challenge.detected:
@@ -448,41 +478,36 @@ async def fetch_page(
         )
         prev_target = first_target
 
-        merged_cookies = dict(cookies or {})
-        merged_cookies.update(result.cookies)
-        for attempt in range(2, settings.max_challenge_retries + 2):
-            retries += 1
-
+        merged_cookies = {**(cookies or {}), **result.cookies}
+        curl_retries = settings.max_challenge_retries
+        if browser_pool is not None and _is_browser_solvable(challenge):
+            curl_retries = min(curl_retries, 1)
+        for attempt in range(2, curl_retries + 2):
             retry_delay = _parse_retry_after(result)
+            planned = retry_delay if retry_delay and retry_delay <= 30 else 2 ** (attempt - 1)
+            if planned * 1000 + _MIN_RETRY_MS > _left_ms():
+                break
+            retries += 1
             if retry_delay and retry_delay <= 30:
                 await asyncio.sleep(retry_delay)
             else:
                 await _backoff(attempt)
             retry_target = fallback_impersonate(prev_target)
-            retry_entry = None
-            retry_proxy: str | None = None
-            if proxy_pool is not None:
-                retry_entry = await proxy_pool.get_proxy(premium=True) or await proxy_pool.get_proxy()
-                if retry_entry is not None:
-                    retry_proxy = retry_entry.url
+            retry_entry = await _pick_proxy(proxy_pool, premium=True)
             try:
                 result = await _fetch_with_curl(
                     url,
-                    timeout=timeout,
+                    timeout=max(1_000, _left_ms() - 500),
                     impersonate=retry_target,
                     headers=headers,
                     cookies=merged_cookies or None,
-                    proxy=retry_proxy,
+                    proxy=retry_entry.url if retry_entry is not None else None,
                 )
-                if retry_entry is not None:
-                    retry_entry.mark_success()
+                _report_proxy(retry_entry)
             except Exception as exc:
-                if retry_entry is not None:
-                    retry_entry.mark_failure(
-                        is_timeout=is_proxy_error(exc),
-                        backoff_seconds=settings.proxy_backoff_seconds,
-                    )
-                raise
+                _report_proxy(retry_entry, exc)
+                logger.warning("challenge_retry_failed", url=url, impersonate=retry_target, error=str(exc))
+                break
             merged_cookies.update(result.cookies)
             challenge = _check_challenge(result)
             if not challenge.detected:
@@ -506,61 +531,126 @@ async def fetch_page(
 
         if challenge.detected and browser_pool is not None and _is_browser_solvable(challenge):
             logger.info("escalating_to_browser", url=url, type=challenge.challenge_type)
-            browser_proxy_url: str | None = None
-            if proxy_pool is not None:
-                browser_entry = await proxy_pool.get_proxy(premium=True) or await proxy_pool.get_proxy()
-                if browser_entry is not None:
-                    browser_proxy_url = browser_entry.url
-            _browser_kwargs["proxy_url"] = browser_proxy_url
+            browser_entry = await _pick_proxy(proxy_pool, premium=True)
+            _browser_kwargs["proxy_url"] = browser_entry.url if browser_entry is not None else None
 
             _browser_kwargs["cookies"] = merged_cookies or _browser_kwargs.get("cookies")
-            return await _fetch_with_browser(url, **_browser_kwargs)
+            _browser_kwargs["timeout"] = max(3_000, _left_ms())
+            return await _browse(browser_entry)
         if challenge.detected:
             result.challenge = challenge
+            result.retry_count = retries
             return result
-    else:
-        await _reward_host(host)
 
-    # Plain rate-limit response (no challenge page): retry on the same
-    # identity, honoring Retry-After.
     while not challenge.detected and result.status_code in _RATE_LIMIT_STATUSES and retries < _RATE_LIMIT_MAX_RETRIES:
-        retries += 1
         delay = _parse_retry_after(result)
         if delay is None:
-            delay = min(2**retries + random.uniform(0, 1), 20.0)
+            delay = min(2 ** (retries + 1) + random.uniform(0, 1), 20.0)
+        if delay * 1000 + _MIN_RETRY_MS > _left_ms():
+            logger.info("rate_limited_no_budget", url=url, status=result.status_code, delay=round(delay, 1))
+            break
+        retries += 1
         logger.warning("rate_limited_retry", url=url, status=result.status_code, delay=round(delay, 1), attempt=retries)
         await asyncio.sleep(min(delay, _COOLDOWN_CAP_S))
         try:
             result = await _fetch_with_curl(
                 url,
-                timeout=timeout,
+                timeout=max(1_000, _left_ms() - 500),
                 impersonate=first_target,
                 headers=headers,
                 cookies=cookies,
                 proxy=proxy_url,
             )
         except Exception as exc:
-            if proxy_entry is not None:
-                proxy_entry.mark_failure(
-                    is_timeout=is_proxy_error(exc),
-                    backoff_seconds=settings.proxy_backoff_seconds,
-                )
-            raise
+            _report_proxy(proxy_entry, exc)
+            logger.warning("rate_limit_retry_failed", url=url, error=str(exc))
+            break
         challenge = _check_challenge(result)
         if challenge.detected:
             await _penalize_host(host, _parse_retry_after(result))
+            result.challenge = challenge
             break
-    if not challenge.detected:
+    if result.status_code == 429 and not challenge.detected:
+        await _penalize_host(host, _parse_retry_after(result))
+    elif not challenge.detected:
         await _reward_host(host)
     if wait_for_js is None and browser_pool is not None and result.content_bytes is None:
         if needs_js_rendering(result.html, url=url):
             logger.info("js_rendering_detected", url=url)
-            return await _fetch_with_browser(url, **_browser_kwargs)
+            rendered = await _render_or_none(url, _browser_kwargs, _left_ms() - _RENDER_RESERVE_MS)
+            if rendered is not None and _prefer_rendered(result, rendered):
+                return rendered
     result.retry_count = retries
     return result
 
 
-_REDIRECT_STATUS = (301, 302, 303, 307, 308)
+_MIN_RETRY_MS = 1_500
+_MIN_RENDER_MS = 3_000
+_RENDER_RESERVE_MS = 1_000
+
+
+async def _render_or_none(url: str, browser_kwargs: dict, budget_ms: int) -> FetchResult | None:
+    """Render within a time budget; None when it fails, since the caller already has a page."""
+    if budget_ms < _MIN_RENDER_MS:
+        return None
+    task = asyncio.ensure_future(_fetch_with_browser(url, **{**browser_kwargs, "timeout": budget_ms}))
+    try:
+        done, _ = await asyncio.wait({task}, timeout=budget_ms / 1000)
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+    if not done:
+        task.cancel()
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        logger.warning("js_render_timeout", url=url, budget_ms=budget_ms)
+        return None
+    if task.exception() is not None:
+        logger.warning("js_render_failed", url=url, error=str(task.exception()))
+        return None
+    return task.result()
+
+
+def _prefer_rendered(fetched: FetchResult, rendered: FetchResult) -> bool:
+    """False when the browser was blocked or got an error where curl had a usable page."""
+    if not 200 <= (fetched.status_code or 0) < 400:
+        return True
+    unusable = bool(rendered.challenge and rendered.challenge.detected) or (rendered.status_code or 0) >= 400 or not rendered.html
+    return not unusable or len(visible_text(rendered.html)) > len(visible_text(fetched.html))
+
+
+_DROPPED_CODES = frozenset({16, 18, 52, 55, 56, 92})
+
+
+def _is_dropped_connection(exc: Exception) -> bool:
+    return isinstance(exc, RequestException) and not isinstance(exc, SSLError | CurlTimeout) and int(getattr(exc, "code", 0) or 0) in _DROPPED_CODES
+
+
+_META_REFRESH_RE = re.compile(r"""<meta\b[^>]*http-equiv=["']?refresh\b[^>]*>""", re.I)
+_REFRESH_CONTENT_RE = re.compile(r"""content=["']?\s*(\d+(?:\.\d+)?)\s*[;,]\s*url\s*=\s*["']?([^"'>]+)""", re.I)
+_NOSCRIPT_RE = re.compile(r"<noscript\b.*?</noscript>", re.I | re.S)
+
+
+def _meta_refresh_target(html: str, url: str) -> str | None:
+    """Target of an immediate meta refresh on a page with no content of its own."""
+    if len(html) > 20_000 or "http-equiv" not in html.lower():
+        return None
+    tag = _META_REFRESH_RE.search(_NOSCRIPT_RE.sub("", html))
+    m = _REFRESH_CONTENT_RE.search(tag.group(0)) if tag else None
+    if not m or float(m.group(1)) > 5 or len(visible_text(html).split()) > 50:
+        return None
+    target = urljoin(url, html_lib.unescape(m.group(2).strip()))
+    return target if target.startswith(("http://", "https://")) and target.split("#")[0] != url.split("#")[0] else None
+
+
+class UnsupportedContentError(ValueError):
+    pass
+
+
+def _is_binary(content_type: str, body: bytes) -> bool:
+    mime = content_type.split(";")[0].strip().lower()
+    if mime.startswith(("text/", "image/svg")) or mime.endswith(("html", "xml", "json")):
+        return False
+    return b"\0" in (body or b"")[:2048]
 
 
 async def _fetch_with_curl(
@@ -572,25 +662,23 @@ async def _fetch_with_curl(
     cookies: dict[str, str] | None = None,
     proxy: str | None = None,
 ) -> FetchResult:
-    """Fetch a page using curl_cffi with browser TLS impersonation.
-
-    Uses a persistent session per impersonate target for connection reuse.
-    When proxy is specified, creates a fresh session for that proxy.
+    """Fetch a page with a browser's TLS fingerprint, checking every redirect hop.
+    @param timeout int - milliseconds
     """
-    from pawgrab.engine.metrics import metrics
-
-    metrics.fetch_tier_proxy.inc() if proxy else metrics.fetch_tier_curl.inc()
+    (metrics.fetch_tier_proxy if proxy else metrics.fetch_tier_curl).inc()
     timeout_s = timeout / 1000
-    session = await _get_session(impersonate, proxy=proxy)
+    session = _request_session(await _get_session(impersonate, proxy=proxy), impersonate, bool(proxy))
+    plain_cookies = _seed_cookies(session, url, cookies)
+    started = time.monotonic()
 
     async def _single(target: str, verify: bool):
-
+        same_site = target == url or shares_credentials(url, target)
         return await session.get(
             target,
-            timeout=timeout_s,
+            timeout=max(0.5, timeout_s - (time.monotonic() - started)),
             allow_redirects=False,
-            headers=headers,
-            cookies=cookies,
+            headers=headers if same_site or not headers else {k: v for k, v in headers.items() if not is_credential_header(k)},
+            cookies=plain_cookies if same_site else None,
             verify=verify,
         )
 
@@ -607,36 +695,50 @@ async def _fetch_with_curl(
     try:
         current = url
         resp = None
-        for _hop in range(settings.max_redirects + 1):
+        html_text: str | None = None
+        for hop in range(settings.max_redirects + 1):
             resp = await _guarded_get(current)
+            if not proxy:
+                assert_public_peer(getattr(resp, "primary_ip", None), current)
             location = resp.headers.get("location") or resp.headers.get("Location")
-            if resp.status_code in _REDIRECT_STATUS and location:
+            if resp.status_code in REDIRECT_STATUS and location:
                 nxt = urljoin(current, location)
-
-                await assert_public_url(nxt)
-                current = nxt
-                continue
-            break
+            else:
+                content_type = resp.headers.get("content-type") or resp.headers.get("Content-Type") or ""
+                if resp.status_code != 200 or is_pdf_content(content_type, str(resp.url)):
+                    break
+                if _is_binary(content_type, resp.content):
+                    raise UnsupportedContentError(f"Unsupported content type: {content_type or 'binary data'}")
+                html_text = _decode_body(resp, content_type)
+                nxt = _meta_refresh_target(html_text, current)
+                if not nxt:
+                    break
+                html_text = None
+            if hop == settings.max_redirects:
+                if settings.max_redirects:
+                    raise TooManyRedirects(f"Exceeded {settings.max_redirects} redirects")
+                break
+            await assert_public_url(nxt)
+            current = nxt
     except Exception as exc:
         logger.warning("curl_fetch_failed", url=url, impersonate=impersonate, error=str(exc))
+        if isinstance(exc, CurlTimeout):
+            raise TimeoutError(str(exc)) from exc
         raise
     finally:
-        if proxy:
-            try:
-                await session.close()
-            except Exception:
-                pass
-    resp_headers = {k: v for k, v in resp.headers.items()}
-    resp_cookies = {}
+        jar = _new_cookies(session, cookies)
+        if proxy or isinstance(session, AsyncSession):
+            await close_quietly(session)
+    resp_headers = dict(resp.headers.items())
+    resp_cookies = dict(jar)
     if hasattr(resp, "cookies"):
-        for k, v in resp.cookies.items():
-            resp_cookies[k] = v
+        resp_cookies.update(resp.cookies.items())
     content_type = resp_headers.get("content-type", resp_headers.get("Content-Type", ""))
     content_bytes: bytes | None = None
     if is_pdf_content(content_type, str(resp.url)):
         content_bytes = resp.content
         html_text = ""
-    else:
+    elif html_text is None:
         html_text = _decode_body(resp, content_type)
     return FetchResult(
         html=html_text,
@@ -648,18 +750,22 @@ async def _fetch_with_curl(
     )
 
 
+def _new_cookies(session, sent: dict[str, str] | None) -> dict[str, str]:
+    """Cookies set along the redirect chain, without the ones the caller sent."""
+    if not isinstance(session, AsyncSession):
+        return {}
+    try:
+        return {c.name: c.value or "" for c in session.cookies.jar if (sent or {}).get(c.name) != c.value}
+    except Exception:
+        return {}
+
+
 _CHARSET_RE = re.compile(rb'charset=["\']?\s*([\w\-]+)', re.IGNORECASE)
 
 
 def _decode_body(resp, content_type: str) -> str:
-    """Decode a response body, detecting the charset when the server's is missing/wrong.
-
-    curl_cffi's ``resp.text`` uses the declared charset, which is often absent or
-    wrong on long-tail sites, producing mojibake. When the declared encoding is
-    missing or a bare fallback, sniff the real one from the bytes (meta charset,
-    then charset-normalizer) so downstream extraction sees correct text.
-    """
-    declared = (resp.encoding or "").lower()
+    """Decode a body, detecting the charset when the declared one is missing or a mere default."""
+    declared = (resp.encoding or "").lower() if "charset=" in content_type.lower() else ""
 
     if declared and declared not in ("iso-8859-1", "ascii", "us-ascii"):
         return resp.text
@@ -675,6 +781,10 @@ def _decode_body(resp, content_type: str) -> str:
         except (LookupError, ValueError):
             pass
     try:
+        return body.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    try:
         from charset_normalizer import from_bytes
 
         best = from_bytes(body).best()
@@ -685,32 +795,20 @@ def _decode_body(resp, content_type: str) -> str:
     return resp.text
 
 
-def _setup_ws_capture(ws, messages: list[dict]):
-    """Attach handlers to capture WebSocket frames."""
-    ws_url = ws.url
+def _capture_ws_frames(ws, messages: list[dict]) -> None:
+    """Record a WebSocket's frames in *messages*."""
+    url = ws.url
 
-    def _on_frame_sent(payload):
-        messages.append({"direction": "sent", "url": ws_url, "data": str(payload)[:5000]})
+    def _recorder(direction: str):
+        return lambda payload: messages.append({"direction": direction, "url": url, "data": str(payload)[:5000]})
 
-    def _on_frame_received(payload):
-        messages.append({"direction": "received", "url": ws_url, "data": str(payload)[:5000]})
-
-    ws.on("framesent", _on_frame_sent)
-    ws.on("framereceived", _on_frame_received)
+    ws.on("framesent", _recorder("sent"))
+    ws.on("framereceived", _recorder("received"))
 
 
-async def _execute_actions(page: object, actions: list, timeout: int) -> list[str]:
-    """Execute page actions sequentially (delegates to the shared executor)."""
-    from pawgrab.engine.actions import run_actions
-
-    return await run_actions(page, actions, timeout)
-
-
+_ACTIONS_RESERVE_MS = 1_000
 _CF_WAIT_MS = 10_000
 _CF_SETTLE_MS = 6_000
-_CF_MIN_TIMEOUT = 60_000
-
-
 _CF_SOLVE_BUDGET_S = 20.0
 _PROXY_ERROR_INDICATORS = frozenset(
     {
@@ -726,31 +824,20 @@ _PROXY_ERROR_INDICATORS = frozenset(
 
 
 def is_proxy_error(exc: Exception) -> bool:
-    """Check if an exception is a proxy-related error."""
     msg = str(exc).lower()
     return any(indicator in msg for indicator in _PROXY_ERROR_INDICATORS)
 
 
-_READABILITY_JS: str | None = None
-
-
-def _load_readability_js() -> str:
-    global _READABILITY_JS
-    if _READABILITY_JS is None:
-        import pathlib
-
-        js_path = pathlib.Path(__file__).parent / "readability.js"
-        if js_path.exists():
-            _READABILITY_JS = js_path.read_text(encoding="utf-8")
-        else:
-            _READABILITY_JS = ""
-    return _READABILITY_JS
+@lru_cache(maxsize=1)
+def _readability_js() -> str:
+    path = Path(__file__).with_name("readability.js")
+    return path.read_text(encoding="utf-8") if path.exists() else ""
 
 
 async def _run_readability_js(page) -> str | None:
-    """Inject Mozilla Readability.js into the page and extract article HTML."""
+    """Article HTML found by Mozilla Readability in the open page."""
     try:
-        js = _load_readability_js()
+        js = _readability_js()
         if not js:
             return None
         result = await page.evaluate(f"""
@@ -795,17 +882,20 @@ async def _fetch_with_browser(
     session_id: str | None = None,
     enable_trace: bool = False,
 ) -> FetchResult:
-    """Fetch via Playwright with optional session profile and tracing."""
-    from pawgrab.engine.metrics import metrics
-
+    """Fetch a page with the browser.
+    @param timeout int - milliseconds for loading and actions
+    @param session_id str - keeps cookies and storage between fetches
+    """
     (metrics.fetch_tier_proxy if proxy_url else metrics.fetch_tier_browser).inc()
-    if settings.solve_cloudflare and timeout < _CF_MIN_TIMEOUT:
-        timeout = _CF_MIN_TIMEOUT
+    cookie_header = next((v for k, v in (headers or {}).items() if k.lower() == "cookie"), None)
+    if cookie_header:
+        pairs = (p.partition("=") for p in cookie_header.split(";"))
+        cookies = {**{k.strip(): v.strip() for k, sep, v in pairs if sep and k.strip()}, **(cookies or {})}
     use_session = session_id and settings.browser_session_profiles and hasattr(pool, "acquire_session_page")
 
-    use_isolated = bool(cookies) and not use_session and hasattr(pool, "new_isolated_page")
+    use_isolated = bool(cookies or headers or geolocation or actions) and not use_session and hasattr(pool, "new_isolated_page")
     if use_session:
-        page = await pool.acquire_session_page(session_id)
+        page = await pool.acquire_session_page(session_id, proxy_url=proxy_url)
     elif use_isolated:
         page = await pool.new_isolated_page(proxy_url=proxy_url, geolocation=geolocation)
     else:
@@ -819,34 +909,44 @@ async def _fetch_with_browser(
         else:
             await pool.release(pg)
 
-    try:
-        if proxy_url and not use_isolated and hasattr(pool, "replace_with_proxied_page") and not use_session:
-            page = await pool.replace_with_proxied_page(page, proxy_url, geolocation=geolocation)
-    except Exception:
-        await _release(page)
-        raise
     tracing = enable_trace or settings.browser_trace_enabled
-    if tracing and hasattr(pool, "start_trace"):
-        trace_name = session_id or "anon"
-        await pool.start_trace(page.context, name=trace_name)
     network_requests: list[dict] = [] if capture_network else None
     console_logs: list[dict] = [] if capture_console else None
 
     _listeners: list[tuple[str, object]] = []
+
+    def _listen(event: str, handler) -> None:
+        page.on(event, handler)
+        _listeners.append((event, handler))
+
     _routes: list[object] = []
+    credentials = None
+    action_warnings: list[str] = []
     try:
+        if proxy_url and not use_isolated and hasattr(pool, "replace_with_proxied_page") and not use_session:
+            page = await pool.replace_with_proxied_page(page, proxy_url, geolocation=geolocation)
+        if tracing and hasattr(pool, "start_trace"):
+            await pool.start_trace(page.context, name=session_id or "anon")
         if headers:
-            await page.set_extra_http_headers(headers)
+            plain = {k: v for k, v in headers.items() if not is_credential_header(k)}
+            secret = {k: v for k, v in headers.items() if is_credential_header(k) and k.lower() != "cookie"}
+            if plain:
+                await page.set_extra_http_headers(plain)
+            if secret:
+                try:
+                    credentials = await _scope_credentials(page, url, secret)
+                except Exception as exc:
+                    logger.warning("browser_credentials_not_sent", url=url, error=str(exc))
+                    action_warnings.append(f"Headers not sent, this browser cannot keep them to one site: {', '.join(secret)}")
         if cookies:
-            cookie_list = [{"name": k, "value": v, "url": url} for k, v in cookies.items()]
+            cookie_list = [{"name": k, "value": v, "url": u} for u in _cookie_urls(url) for k, v in cookies.items()]
             await page.context.add_cookies(cookie_list)
         if text_mode:
-            from pawgrab.engine.browser import _BLOCKED_MEDIA_TYPES
 
             async def _media_block_handler(route, request=None):
-                if route.request.resource_type in _BLOCKED_MEDIA_TYPES:
+                if route.request.resource_type in BLOCKED_MEDIA_TYPES:
                     return await route.abort()
-                return await route.continue_()
+                return await route.fallback()
 
             await page.route("**/*", _media_block_handler)
             _routes.append(_media_block_handler)
@@ -869,10 +969,8 @@ async def _fetch_with_browser(
                     return
                 network_requests.append({"url": resp.url, "status": resp.status, "headers": dict(resp.headers)})
 
-            page.on("request", _on_request)
-            page.on("response", _on_response)
-            _listeners.append(("request", _on_request))
-            _listeners.append(("response", _on_response))
+            _listen("request", _on_request)
+            _listen("response", _on_response)
         if capture_console:
 
             def _on_console(msg):
@@ -886,168 +984,92 @@ async def _fetch_with_browser(
                     }
                 )
 
-            page.on("console", _on_console)
-            _listeners.append(("console", _on_console))
+            _listen("console", _on_console)
         websocket_messages: list[dict] = [] if capture_websocket else None
         if capture_websocket:
-
-            def _on_ws(ws):
-                _setup_ws_capture(ws, websocket_messages)
-
-            page.on("websocket", _on_ws)
-            _listeners.append(("websocket", _on_ws))
+            _listen("websocket", lambda ws: _capture_ws_frames(ws, websocket_messages))
+        _deadline = time.monotonic() + timeout / 1000
         try:
-            response = await page.goto(url, timeout=timeout, wait_until="load")
+            response = await goto_public(page, url, timeout=timeout, wait_until="commit")
+        except Exception as exc:
+            if type(exc).__name__ == "TimeoutError":
+                raise TimeoutError(str(exc)) from exc
+            raise
+        await _assert_public_page(page, response, proxied=bool(proxy_url) or getattr(pool, "filters_egress", False) is True)
+        for _state, _cap in (("domcontentloaded", 15_000), ("load", 10_000), ("networkidle", 8_000)):
+            _left = int((_deadline - time.monotonic()) * 1000)
+            if _left <= 250:
+                break
             try:
-                await page.wait_for_load_state("networkidle", timeout=min(timeout // 3, 10_000))
+                await page.wait_for_load_state(_state, timeout=min(_cap, _left))
             except Exception:
                 pass
-        except Exception:
-            response = await page.goto(url, timeout=timeout, wait_until="domcontentloaded")
         if settings.humanize_interactions and not actions:
-            # Deterministic goto→capture timing is a bot signal.
             await asyncio.sleep(random.uniform(0.05, 0.3))
-        action_warnings: list[str] = []
         if actions:
-            action_warnings = await _execute_actions(page, actions, timeout)
+            left = int((_deadline - time.monotonic()) * 1000) - _ACTIONS_RESERVE_MS
+            action_warnings += await run_actions(page, actions, max(left, _ACTIONS_RESERVE_MS))
         if scroll_to_bottom:
             try:
                 if settings.humanize_interactions:
-                    from pawgrab.engine.humanize import human_scroll
-
                     await human_scroll(page)
                 else:
-                    from pawgrab.engine.browser import _SCROLL_TO_BOTTOM_JS
-
-                    await page.evaluate(_SCROLL_TO_BOTTOM_JS)
+                    await page.evaluate(SCROLL_TO_BOTTOM_JS)
             except Exception as exc:
                 logger.warning("scroll_to_bottom_failed", url=url, error=str(exc))
-        try:
-            from pawgrab.engine.browser import _OVERLAY_REMOVAL_JS
-
-            await page.evaluate(_OVERLAY_REMOVAL_JS)
-        except Exception:
-            pass
-        try:
-            from pawgrab.engine.browser import _SHADOW_DOM_FLATTEN_JS
-
-            await page.evaluate(_SHADOW_DOM_FLATTEN_JS)
-        except Exception:
-            pass
-        try:
-            from pawgrab.engine.browser import _IFRAME_INLINE_JS
-
-            await page.evaluate(_IFRAME_INLINE_JS)
-        except Exception:
-            pass
-        html = await page.content()
-        status = response.status if response else 200
-        resp_headers = {}
-        if response:
-            resp_headers = {k: v for k, v in response.headers.items()}
-        challenge = detect_challenge(status, resp_headers, html)
-
-        if challenge.detected and challenge.challenge_type in (
-            "recaptcha",
-            "hcaptcha",
-        ):
-            from pawgrab.engine.captcha_solver import get_solver, solve_captcha_on_page
-
-            if get_solver().available and await solve_captcha_on_page(page, url, challenge.challenge_type):
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=_CF_SETTLE_MS)
-                except Exception:
-                    pass
-                html = await page.content()
-                if not detect_challenge(status, {}, html).detected:
-                    return FetchResult(
-                        html=html,
-                        status_code=200,
-                        url=page.url,
-                        used_browser=True,
-                        action_warnings=action_warnings,
-                        network_requests=network_requests,
-                        console_logs=console_logs,
-                    )
-
-        if challenge.detected and challenge.challenge_type in _COOKIE_SOLVABLE_CHALLENGES:
-            from pawgrab.engine.captcha_solver import get_solver, solve_cookie_challenge_on_page
-
-            if get_solver().available and await solve_cookie_challenge_on_page(page, url, challenge.challenge_type, proxy=proxy_url):
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=_CF_SETTLE_MS)
-                except Exception:
-                    pass
-                html = await page.content()
-                if not detect_challenge(status, {}, html).detected:
-                    return FetchResult(
-                        html=html,
-                        status_code=200,
-                        url=page.url,
-                        used_browser=True,
-                        action_warnings=action_warnings,
-                        network_requests=network_requests,
-                        console_logs=console_logs,
-                    )
-        if challenge.detected and challenge.challenge_type in (
-            "cloudflare_js",
-            "cloudflare_interstitial",
-            "cloudflare_managed",
-            "cloudflare_turnstile",
-        ):
-            if settings.solve_cloudflare:
-                from pawgrab.engine.browser import solve_cloudflare as _solve_cf
-
-                logger.info("attempting_cf_solve", url=url)
-
-                solved = await _solve_cf(page, max_seconds=_CF_SOLVE_BUDGET_S)
-
-                if not solved:
-                    from pawgrab.engine.captcha_solver import (
-                        get_solver,
-                        solve_captcha_on_page,
-                    )
-
-                    if get_solver().available:
-                        logger.info("attempting_external_turnstile_solve", url=url)
-                        solved = await solve_captcha_on_page(page, url, "turnstile")
-                if solved:
-                    html = await page.content()
-                    return FetchResult(
-                        html=html,
-                        status_code=200,
-                        url=page.url,
-                        used_browser=True,
-                        action_warnings=action_warnings,
-                        network_requests=network_requests,
-                        console_logs=console_logs,
-                    )
-
-            remaining = max(timeout - 5_000, 2_000)
-            cf_wait = min(_CF_WAIT_MS, remaining)
-            cf_settle = min(_CF_SETTLE_MS, remaining // 2)
-            logger.info("waiting_for_cloudflare", url=url, cf_wait_ms=cf_wait)
+        for script in (OVERLAY_REMOVAL_JS, SHADOW_DOM_FLATTEN_JS, IFRAME_INLINE_JS):
             try:
-                await page.wait_for_url(
-                    lambda u: u != page.url,
-                    timeout=cf_wait,
-                )
-                await page.wait_for_load_state("networkidle", timeout=cf_settle)
+                await page.evaluate(script)
             except Exception:
                 pass
-            html = await page.content()
-            final_url = page.url
-            challenge = detect_challenge(status, resp_headers, html)
-            if not challenge.detected:
-                return FetchResult(
-                    html=html,
-                    status_code=200,
-                    url=final_url,
-                    used_browser=True,
-                    action_warnings=action_warnings,
-                    network_requests=network_requests,
-                    console_logs=console_logs,
-                )
+        html = await page.content()
+        status = response.status if response else 200
+        resp_headers = dict(response.headers.items()) if response else {}
+        challenge = _page_challenge(status, resp_headers, html)
+
+        kind = challenge.challenge_type if challenge.detected else None
+        if kind in _SOLVER_REQUIRED_CHALLENGES | _COOKIE_SOLVABLE_CHALLENGES and captcha_solver.get_solver().available:
+            if kind in _SOLVER_REQUIRED_CHALLENGES:
+                solved = await captcha_solver.solve_captcha_on_page(page, url, kind)
+            else:
+                solved = await captcha_solver.solve_cookie_challenge_on_page(page, url, kind, proxy=proxy_url)
+            if solved:
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=_CF_SETTLE_MS)
+                except Exception:
+                    pass
+                html = await page.content()
+                if not detect_challenge(status, {}, html).detected:
+                    status = 200
+                    challenge = ChallengeDetection(detected=False)
+        if kind in _BROWSER_SOLVABLE_CHALLENGES:
+            solved = False
+            if settings.solve_cloudflare:
+                logger.info("attempting_cf_solve", url=url)
+                solved = await solve_cloudflare(page, max_seconds=_CF_SOLVE_BUDGET_S)
+                if not solved and captcha_solver.get_solver().available:
+                    logger.info("attempting_external_turnstile_solve", url=url)
+                    solved = await captcha_solver.solve_captcha_on_page(page, url, "turnstile")
+            if solved:
+                html = await page.content()
+                status = 200
+                challenge = ChallengeDetection(detected=False)
+            else:
+                remaining = max(timeout - 5_000, 2_000)
+                cf_wait = min(_CF_WAIT_MS, remaining)
+                cf_settle = min(_CF_SETTLE_MS, remaining // 2)
+                logger.info("waiting_for_cloudflare", url=url, cf_wait_ms=cf_wait)
+                try:
+                    before = page.url
+                    await page.wait_for_url(lambda u: u != before, timeout=cf_wait)
+                    await page.wait_for_load_state("networkidle", timeout=cf_settle)
+                except Exception:
+                    pass
+                html = await page.content()
+                challenge = _page_challenge(status, resp_headers, html)
+                if not challenge.detected:
+                    status = 200
+        await _assert_public_page(page, None, proxied=bool(proxy_url))
         screenshot_bytes = None
         pdf_bytes = None
         mhtml_data = None
@@ -1077,14 +1099,13 @@ async def _fetch_with_browser(
                     except Exception:
                         pass
         if capture_ssl and response:
-            ssl_info = await _capture_ssl_info(page, url)
+            ssl_info = await _capture_ssl_info(response)
         trace_path = None
         if tracing and hasattr(pool, "stop_trace"):
-            trace_name = session_id or "anon"
-            trace_path = await pool.stop_trace(page.context, name=trace_name)
+            trace_path = await pool.stop_trace(page.context, name=session_id or "anon")
 
         readability_html = await _run_readability_js(page)
-        result = FetchResult(
+        return FetchResult(
             html=html,
             status_code=status,
             url=page.url,
@@ -1100,10 +1121,9 @@ async def _fetch_with_browser(
             ssl_info=ssl_info,
             websocket_messages=websocket_messages,
             readability_html=readability_html,
+            trace_path=trace_path,
+            cookies=await _context_cookies(page, url, cookies) if use_session or use_isolated else None,
         )
-        if trace_path:
-            result.trace_path = trace_path
-        return result
     finally:
         for event, handler in _listeners:
             try:
@@ -1115,64 +1135,134 @@ async def _fetch_with_browser(
                 await page.unroute("**/*", handler)
             except Exception:
                 pass
+        if credentials is not None:
+            try:
+                await credentials.detach()
+            except Exception:
+                pass
         await _release(page)
 
 
-async def _capture_ssl_info(page, url: str) -> dict | None:
-    """Capture SSL certificate details via CDP Security domain."""
-    cdp = None
+def _cookie_urls(url: str) -> list[str]:
+    """URLs to file the caller's cookies under, one per form of the host."""
+    parsed = urlparse(url)
+    hosts = _site_hosts(parsed.hostname or "")
+    if len(hosts) == 1:
+        return [url]
+    port = f":{parsed.port}" if parsed.port else ""
+    return [parsed._replace(netloc=f"{h}{port}").geturl() for h in hosts]
+
+
+async def _scope_credentials(page, url: str, secret: dict[str, str]):
+    """Send secret headers only to the site of *url*, checking every redirect hop (Chromium only).
+    @return CDPSession - must be detached by the caller
+    """
+    names = {k.lower() for k in secret}
+    values = {k.lower(): v for k, v in secret.items()}
+    cdp = await page.context.new_cdp_session(page)
+
+    async def _on_paused(event):
+        request = event["request"]
+        sent = request["headers"]
+        if shares_credentials(url, request["url"]):
+            headers = {**{k: v for k, v in sent.items() if k.lower() not in names}, **secret}
+        else:
+            headers = {k: v for k, v in sent.items() if values.get(k.lower()) != v}
+        params: dict = {"requestId": event["requestId"]}
+        if headers != sent:
+            params["headers"] = [{"name": k, "value": v} for k, v in headers.items()]
+        try:
+            await cdp.send("Fetch.continueRequest", params)
+        except Exception:
+            pass
+
+    cdp.on("Fetch.requestPaused", _on_paused)
+    await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
+    return cdp
+
+
+async def _assert_public_page(page, response, *, proxied: bool) -> None:
+    """Refuse a page that ended up on a private address, or shows a frame from one.
+    @param proxied bool - the peer is a proxy, so its address says nothing
+    """
+    frames = page.frames if isinstance(page.frames, list) else []
+    for shown in {u for u in (page.url, *(f.url for f in frames)) if isinstance(u, str) and u.startswith(("http://", "https://"))}:
+        await assert_public_url(shown)
+    if response is not None and not proxied:
+        await assert_public_server(response, page.url)
+
+
+async def _context_cookies(page, url: str, sent: dict[str, str] | None) -> dict[str, str]:
+    """Cookies the site set in a private context, without the ones the caller sent."""
     try:
-        cdp = await page.context.new_cdp_session(page)
-        await cdp.send("Security.enable")
-        state = await cdp.send("Security.getSecurityState", {})
-        if state and "securityState" in state:
-            return {
-                "security_state": state.get("securityState"),
-                "scheme_is_cryptographic": state.get("schemeIsCryptographic", False),
-                "explanations": state.get("explanations", []),
-            }
+        jar = await page.context.cookies(url)
+        return {c["name"]: c["value"] for c in jar if (sent or {}).get(c["name"]) != c["value"]}
     except Exception:
-        pass
-    finally:
-        if cdp:
-            try:
-                await cdp.detach()
-            except Exception:
-                pass
-    return None
+        return {}
+
+
+async def _capture_ssl_info(response) -> dict | None:
+    """Certificate details of the page's own connection; None over plain HTTP."""
+    try:
+        details = await response.security_details()
+    except Exception as exc:
+        logger.warning("ssl_capture_failed", error=str(exc))
+        return None
+    if not details:
+        return None
+    return {
+        "subject": details.get("subjectName"),
+        "issuer": details.get("issuer"),
+        "protocol": details.get("protocol"),
+        "valid_from": details.get("validFrom"),
+        "valid_to": details.get("validTo"),
+    }
 
 
 _SILENT_BLOCK_MAX_BODY = 500
-_ERROR_PAGE_PATTERNS = [
-    re.compile(r"<title[^>]*>\s*(?:502|503|504|500|400|403|404)\b", re.IGNORECASE),
-    re.compile(r"\b(?:502|503|504)\s+(?:bad\s+gateway|service\s+unavailable|gateway\s+timeout)\b", re.IGNORECASE),
-    re.compile(r"cloudfront.*(?:error|bad\s+gateway)", re.IGNORECASE | re.DOTALL),
-    re.compile(r"<title[^>]*>access\s+denied", re.IGNORECASE),
-    re.compile(r"request\s+could\s+not\s+be\s+satisfied", re.IGNORECASE),
+_BOT_CHECK_PATTERNS = [
     re.compile(r"making sure you.re not a bot", re.IGNORECASE),
     re.compile(r"difficulty:\s*\d+.*speed:\s*\d+kH/s", re.IGNORECASE | re.DOTALL),
     re.compile(r"anubis.*calculating\b", re.IGNORECASE | re.DOTALL),
     re.compile(r"<title[^>]*>just a moment", re.IGNORECASE),
     re.compile(r"checking your browser before accessing", re.IGNORECASE),
     re.compile(r"enable javascript and cookies to continue", re.IGNORECASE),
+    re.compile(r"powered and protected by\s*\n?\s*privacy", re.IGNORECASE),
+    re.compile(r"this site is protected by.*bot detection", re.IGNORECASE),
+    re.compile(r"<title[^>]*>access\s+denied", re.IGNORECASE),
+    re.compile(r"<title[^>]*>(?:403 forbidden|forbidden)</title>", re.IGNORECASE),
+]
+_ERROR_PAGE_PATTERNS = [
+    re.compile(r"<title[^>]*>\s*(?:502|503|504|500|400|403|404)\b", re.IGNORECASE),
+    re.compile(r"\b(?:502|503|504)\s+(?:bad\s+gateway|service\s+unavailable|gateway\s+timeout)\b", re.IGNORECASE),
+    re.compile(r"cloudfront.*(?:error|bad\s+gateway)", re.IGNORECASE | re.DOTALL),
+    re.compile(r"request\s+could\s+not\s+be\s+satisfied", re.IGNORECASE),
     re.compile(r"please turn javascript on", re.IGNORECASE),
     re.compile(r"^(?:\s*(?:Loading\.\.\.|Try Again|Cancel)\s*)+$", re.MULTILINE),
     re.compile(r"<title[^>]*>loading\.\.\.</title>", re.IGNORECASE),
-    re.compile(r"powered and protected by\s*\n?\s*privacy", re.IGNORECASE),
-    re.compile(r"<title[^>]*>(?:403 forbidden|forbidden)</title>", re.IGNORECASE),
-    re.compile(r"this site is protected by.*bot detection", re.IGNORECASE),
     re.compile(r"<title[^>]*>(?:domain for sale|this domain|buy this domain)", re.IGNORECASE),
     re.compile(r"this domain is for sale", re.IGNORECASE),
 ]
+_REAL_PAGE_WORDS = 150
+_EMBEDDED_WIDGETS = frozenset({"recaptcha", "hcaptcha", "meta_refresh"})
+
+
+def _is_real_page(html: str) -> bool:
+    """Whether a page has too much text to be an interstitial or error stub."""
+    return len(visible_text(html).split()) >= _REAL_PAGE_WORDS
+
+
+def _page_challenge(status: int, resp_headers: dict[str, str], html: str) -> ChallengeDetection:
+    """``detect_challenge``, minus CAPTCHA widgets and meta refreshes on ordinary 2xx pages."""
+    challenge = detect_challenge(status, resp_headers, html)
+    if challenge.detected and challenge.challenge_type in _EMBEDDED_WIDGETS and 200 <= status < 300 and _is_real_page(html):
+        return ChallengeDetection(detected=False)
+    return challenge
 
 
 def _check_challenge(result: FetchResult) -> ChallengeDetection:
-    """Run challenge detection against a FetchResult.
-
-    Also detects silent blocks: 403/429 with minimal body content,
-    which modern anti-bot systems use instead of visible challenge pages.
-    """
-    challenge = detect_challenge(result.status_code, result.resp_headers, result.html)
+    """Detect a challenge in a result, including silent blocks and block pages served with 200."""
+    challenge = _page_challenge(result.status_code, result.resp_headers, result.html)
     if challenge.detected:
         return challenge
     if result.status_code in (403, 429) and len(result.html.strip()) < _SILENT_BLOCK_MAX_BODY:
@@ -1190,21 +1280,20 @@ def _check_challenge(result: FetchResult) -> ChallengeDetection:
         )
 
     if result.status_code == 200 and result.html:
-        for pattern in _ERROR_PAGE_PATTERNS:
-            if pattern.search(result.html[:4000]):
+        head = result.html[:4000]
+        for kind, label, patterns in (("bot_check", "Bot check", _BOT_CHECK_PATTERNS), ("error_page", "Error page", _ERROR_PAGE_PATTERNS)):
+            matched = next((p for p in patterns if p.search(head)), None)
+            if matched and not _is_real_page(result.html):
                 return ChallengeDetection(
                     detected=True,
-                    challenge_type="error_page",
-                    detail=f"Error page detected in 200 response (pattern: {pattern.pattern[:40]})",
+                    challenge_type=kind,
+                    detail=f"{label} detected in 200 response (pattern: {matched.pattern[:40]})",
                 )
     return challenge
 
 
 def _parse_retry_after(result: FetchResult) -> float | None:
-    """Parse Retry-After header from 429/503 responses.
-
-    Handles both integer-seconds and HTTP-date formats (RFC 7231).
-    """
+    """Seconds to wait from the Retry-After header of a 429 or 503 response."""
     if result.status_code not in _RATE_LIMIT_STATUSES:
         return None
     retry_after = result.resp_headers.get("Retry-After") or result.resp_headers.get("retry-after")
@@ -1215,11 +1304,6 @@ def _parse_retry_after(result: FetchResult) -> float | None:
     except ValueError:
         pass
     try:
-        import time as _time
-        from email.utils import parsedate_to_datetime
-
-        dt = parsedate_to_datetime(retry_after)
-        delay = dt.timestamp() - _time.time()
-        return max(0.0, delay)
+        return max(0.0, parsedate_to_datetime(retry_after).timestamp() - time.time())
     except Exception:
         return None

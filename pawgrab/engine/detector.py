@@ -1,5 +1,3 @@
-"""Heuristic detection of pages that require JS rendering, with per-domain caching."""
-
 from __future__ import annotations
 
 import re
@@ -36,8 +34,6 @@ _CACHE_TTL = 3600
 
 
 class _RenderingCache:
-    """LRU cache with TTL for per-domain JS rendering decisions."""
-
     def __init__(self, max_size: int = _CACHE_MAX_SIZE, ttl: int = _CACHE_TTL):
         self._data: OrderedDict[str, tuple[bool, float]] = OrderedDict()
         self._max_size = max_size
@@ -68,54 +64,62 @@ class _RenderingCache:
 _cache = _RenderingCache()
 
 
-def _extract_domain(url: str) -> str:
-    """Extract domain from URL for cache key."""
-    try:
-        return urlparse(url).netloc
-    except Exception:
-        return ""
+_SSR_PROSE_WORDS = 250
+_HIDDEN_TAG_RE = re.compile(r"<(/?)(script|style|noscript|template)\b", re.IGNORECASE)
+_PARAGRAPH_SPLIT_RE = re.compile(r"<p(?=[\s>])", re.IGNORECASE)
+_PARAGRAPH_END_RE = re.compile(r"</p\b", re.IGNORECASE)
+_TAG_RE = re.compile(r"<[^>]+>")
 
 
-def _run_heuristics(html: str) -> bool:
-    """Run JS rendering heuristics against HTML content."""
-    for pattern in _SPA_INDICATORS:
-        if pattern.search(html):
-            return True
-    for pattern in _FRAMEWORK_INDICATORS:
-        if pattern.search(html):
-            return True
-    text = re.sub(r"<[^>]+>", " ", html)
-    text = re.sub(r"\s+", " ", text).strip()
+def _without_hidden_blocks(html: str) -> str:
+    """The HTML minus script, style, noscript and template elements, in one pass."""
+    kept, pos, open_tag = [], 0, None
+    for m in _HIDDEN_TAG_RE.finditer(html):
+        closing, tag = bool(m.group(1)), m.group(2).lower()
+        if open_tag is None and not closing:
+            kept.append(html[pos : m.start()])
+            open_tag = tag
+        elif closing and tag == open_tag:
+            pos = m.start()
+            open_tag = None
+    if open_tag is None:
+        kept.append(html[pos:])
+    return "".join(kept)
 
-    if len(text) < _MINIMAL_CONTENT_THRESHOLD and (not html.strip() or "<script" in html.lower()):
-        return True
 
-    for pattern in _LOADING_SHELL_PATTERNS:
-        if pattern.search(text):
+def _has_server_rendered_prose(html: str) -> bool:
+    """Whether the HTML already carries an article's worth of paragraph text."""
+    words = 0
+    for chunk in _PARAGRAPH_SPLIT_RE.split(_without_hidden_blocks(html))[1:]:
+        inner = _PARAGRAPH_END_RE.split(chunk, maxsplit=1)[0].partition(">")[2]
+        count = len(_TAG_RE.sub(" ", inner).split())
+        if count >= 8:
+            words += count
+        if words >= _SSR_PROSE_WORDS:
             return True
     return False
 
 
+def _run_heuristics(html: str) -> bool:
+    if _has_server_rendered_prose(html):
+        return False
+    if any(p.search(html) for p in (*_SPA_INDICATORS, *_FRAMEWORK_INDICATORS)):
+        return True
+    text = re.sub(r"\s+", " ", _TAG_RE.sub(" ", html)).strip()
+    if len(text) < _MINIMAL_CONTENT_THRESHOLD and (not html.strip() or "<script" in html.lower()):
+        return True
+    return any(p.search(text) for p in _LOADING_SHELL_PATTERNS)
+
+
 def _cache_key(url: str) -> str:
-    """Cache key = domain + path.
-
-    Keyed per *page*, not per domain: a single static page on a mostly-JS site
-    (or vice-versa) must not fix the decision for the whole domain for the TTL.
-    """
-    from urllib.parse import urlparse
-
+    """Host and path of a page: pages of one site may differ in needing JavaScript."""
     parsed = urlparse(url)
-    domain = _extract_domain(url)
-    path = (parsed.path or "/").rstrip("/") or "/"
-    return f"{domain}{path}"
+    return f"{parsed.netloc}{parsed.path.rstrip('/') or '/'}"
 
 
 def needs_js_rendering(html: str, url: str = "") -> bool:
-    """Check if HTML looks like it needs JavaScript to render content.
-
-    When a url is provided, results are cached per domain+path (per page) to
-    avoid redundant heuristic evaluation on refetches of the same URL without
-    misclassifying sibling pages.
+    """Whether HTML looks like it needs JavaScript to show its content.
+    @param url str - when given, the answer is cached for that page
     """
     key = _cache_key(url) if url else ""
     if key:
@@ -123,6 +127,6 @@ def needs_js_rendering(html: str, url: str = "") -> bool:
         if cached is not None:
             return cached
     result = _run_heuristics(html)
-    if key:
+    if key and html.strip():
         _cache.put(key, result)
     return result

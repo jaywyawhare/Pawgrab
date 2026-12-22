@@ -1,16 +1,3 @@
-"""Human-like input emulation for the Playwright path.
-
-CloakBrowser's ``humanize=True`` replaces instant Playwright ``click``/``fill``
-with motion that carries realistic entropy: Bezier-curve mouse paths with
-overshoot, per-character typing with occasional self-correcting typos, and
-accelerate->cruise->decelerate scrolling.  Behavioural anti-bot layers (mouse
-entropy, keystroke-timing analysis) score these far higher than teleport clicks
-and zero-delay ``fill`` calls, which are a dead giveaway of automation.
-
-All helpers degrade gracefully: any Playwright error falls back to the plain
-call so humanization never costs a page.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -25,7 +12,7 @@ _THINK_PAUSE_CHANCE = 0.06
 
 
 def _bezier(p0, p1, p2, p3, t):
-    """Cubic Bezier interpolation at parameter ``t`` in [0, 1]."""
+    """Point of a cubic Bezier curve at *t* in [0, 1]."""
     mt = 1.0 - t
     a = mt * mt * mt
     b = 3 * mt * mt * t
@@ -36,35 +23,34 @@ def _bezier(p0, p1, p2, p3, t):
     return x, y
 
 
-def _control_points(start, end, rng):
+def _control_points(start, end):
     """Two random control points bowing the path off the straight line."""
     (x0, y0), (x1, y1) = start, end
     dx, dy = x1 - x0, y1 - y0
 
     spread = (abs(dx) + abs(dy)) * 0.18 + 8
-    c1 = (x0 + dx * 0.3 + rng.uniform(-spread, spread), y0 + dy * 0.3 + rng.uniform(-spread, spread))
-    c2 = (x0 + dx * 0.7 + rng.uniform(-spread, spread), y0 + dy * 0.7 + rng.uniform(-spread, spread))
+    c1 = (x0 + dx * 0.3 + random.uniform(-spread, spread), y0 + dy * 0.3 + random.uniform(-spread, spread))
+    c2 = (x0 + dx * 0.7 + random.uniform(-spread, spread), y0 + dy * 0.7 + random.uniform(-spread, spread))
     return c1, c2
 
 
 async def human_move(page, x: float, y: float, *, start: tuple[float, float] | None = None) -> None:
-    """Move the mouse to ``(x, y)`` along a curved, variable-speed path."""
-    rng = random
-    origin = start or (rng.uniform(0, 60), rng.uniform(0, 60))
+    """Move the mouse along a curved, variable-speed path."""
+    origin = start or (random.uniform(0, 60), random.uniform(0, 60))
     end = (x, y)
-    c1, c2 = _control_points(origin, end, rng)
-    steps = rng.randint(*_MOVE_STEPS)
+    c1, c2 = _control_points(origin, end)
+    steps = random.randint(*_MOVE_STEPS)
     try:
         for i in range(1, steps + 1):
             t = i / steps
             t = t * t * (3 - 2 * t)
             px, py = _bezier(origin, c1, c2, end, t)
             await page.mouse.move(px, py)
-            await asyncio.sleep(rng.uniform(*_STEP_DELAY_S))
+            await asyncio.sleep(random.uniform(*_STEP_DELAY_S))
 
-        if rng.random() < 0.4:
-            await page.mouse.move(x + rng.uniform(-3, 3), y + rng.uniform(-3, 3))
-            await asyncio.sleep(rng.uniform(*_STEP_DELAY_S))
+        if random.random() < 0.4:
+            await page.mouse.move(x + random.uniform(-3, 3), y + random.uniform(-3, 3))
+            await asyncio.sleep(random.uniform(*_STEP_DELAY_S))
             await page.mouse.move(x, y)
     except Exception:
         try:
@@ -74,7 +60,7 @@ async def human_move(page, x: float, y: float, *, start: tuple[float, float] | N
 
 
 async def human_click(page, x: float, y: float) -> None:
-    """Move to ``(x, y)`` with a human path, then click with a realistic hold."""
+    """Move to a point like a person would, then click with a realistic hold."""
     await human_move(page, x, y)
     hold = random.uniform(*_CLICK_HOLD_MS) / 1000.0
     try:
@@ -89,37 +75,30 @@ async def human_click(page, x: float, y: float) -> None:
 
 
 async def human_type(page, selector: str, text: str, *, timeout: int = 10_000) -> None:
-    """Type ``text`` into ``selector`` character-by-character with jitter and typos."""
-    rng = random
-    try:
-        await page.click(selector, timeout=timeout)
-    except Exception:
-        pass
+    """Replace a field's content by typing; raises when the field is missing."""
+    await page.fill(selector, "", timeout=timeout)
+    await page.click(selector, timeout=timeout)
     kb = page.keyboard
     for ch in text:
-        if rng.random() < _TYPO_CHANCE and ch.isalpha():
-            wrong = chr(ord(ch) + rng.choice((-1, 1)))
+        if random.random() < _TYPO_CHANCE and ch.isalpha():
+            wrong = chr(ord(ch) + random.choice((-1, 1)))
             try:
-                await kb.type(wrong, delay=rng.uniform(*_TYPE_DELAY_MS))
-                await asyncio.sleep(rng.uniform(0.08, 0.2))
+                await kb.type(wrong, delay=random.uniform(*_TYPE_DELAY_MS))
+                await asyncio.sleep(random.uniform(0.08, 0.2))
                 await kb.press("Backspace")
             except Exception:
                 pass
         try:
-            await kb.type(ch, delay=rng.uniform(*_TYPE_DELAY_MS))
+            await kb.type(ch, delay=random.uniform(*_TYPE_DELAY_MS))
         except Exception:
-            try:
-                await page.fill(selector, text, timeout=timeout)
-            except Exception:
-                pass
+            await page.fill(selector, text, timeout=timeout)
             return
-        if rng.random() < _THINK_PAUSE_CHANCE:
-            await asyncio.sleep(rng.uniform(0.25, 0.7))
+        if random.random() < _THINK_PAUSE_CHANCE:
+            await asyncio.sleep(random.uniform(0.25, 0.7))
 
 
 async def human_scroll(page, *, max_scrolls: int = 30) -> None:
-    """Scroll to the bottom with accelerate->cruise->decelerate wheel steps."""
-    rng = random
+    """Scroll to the bottom in wheel steps that speed up and slow down, then back to the top."""
     try:
         prev_height = -1
         for _ in range(max_scrolls):
@@ -131,14 +110,14 @@ async def human_scroll(page, *, max_scrolls: int = 30) -> None:
                 prev_height = height
 
             for delta in (120, 220, 340, 260, 140):
-                await page.mouse.wheel(0, delta + rng.randint(-30, 30))
-                await asyncio.sleep(rng.uniform(0.05, 0.14))
-            await asyncio.sleep(rng.uniform(0.2, 0.5))
+                await page.mouse.wheel(0, delta + random.randint(-30, 30))
+                await asyncio.sleep(random.uniform(0.05, 0.14))
+            await asyncio.sleep(random.uniform(0.2, 0.5))
         await page.evaluate("window.scrollTo(0, 0)")
     except Exception:
         try:
-            from pawgrab.engine.browser import _SCROLL_TO_BOTTOM_JS
+            from pawgrab.engine.browser import SCROLL_TO_BOTTOM_JS
 
-            await page.evaluate(_SCROLL_TO_BOTTOM_JS)
+            await page.evaluate(SCROLL_TO_BOTTOM_JS)
         except Exception:
             pass

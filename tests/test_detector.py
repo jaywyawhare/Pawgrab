@@ -3,7 +3,8 @@ import time
 import pytest
 
 from pawgrab.engine.detector import (
-    _extract_domain,
+    _cache,
+    _has_server_rendered_prose,
     _RenderingCache,
     _run_heuristics,
     needs_js_rendering,
@@ -56,20 +57,6 @@ class TestRenderingCache:
         assert cache.get("b.com") is None
 
 
-class TestExtractDomain:
-    @pytest.mark.parametrize(
-        "url,expected",
-        [
-            ("https://example.com/page", "example.com"),
-            ("http://localhost:8080/path", "localhost:8080"),
-            ("https://www.example.com", "www.example.com"),
-            ("", ""),
-        ],
-    )
-    def test_extract(self, url, expected):
-        assert _extract_domain(url) == expected
-
-
 class TestRunHeuristics:
     @pytest.mark.parametrize(
         "html",
@@ -87,7 +74,6 @@ class TestRunHeuristics:
         assert _run_heuristics(html) is True
 
     def test_short_static_page_without_scripts_is_not_js(self):
-
         assert _run_heuristics("<html><body><h1>Hello</h1><p>World</p></body></html>") is False
 
     def test_rich_static_content_returns_false(self):
@@ -97,8 +83,6 @@ class TestRunHeuristics:
 
 class TestNeedsJsRendering:
     def setup_method(self):
-        from pawgrab.engine.detector import _cache
-
         _cache.clear()
 
     def test_spa_html_returns_true(self):
@@ -116,3 +100,16 @@ class TestNeedsJsRendering:
     def test_no_url_skips_cache(self):
         assert needs_js_rendering('<html><body><div id="root"></div></body></html>') is True
         assert needs_js_rendering("<html><body>" + "<p>" + "x" * 500 + "</p></body></html>") is False
+
+
+def test_unclosed_tags_are_scanned_in_linear_time():
+    t0 = time.perf_counter()
+    for tag in ("<p>word word", "<script>x", "<p x"):
+        _has_server_rendered_prose(tag * 40_000)
+    assert time.perf_counter() - t0 < 2
+
+
+def test_prose_in_unclosed_paragraphs_counts():
+    line = "the committee published its full findings on the project"
+    assert _has_server_rendered_prose(f"<P class=a>{line}\n" * 40)
+    assert not _has_server_rendered_prose("<script>" + f"<p>{line}</p>" * 40 + "</script>")

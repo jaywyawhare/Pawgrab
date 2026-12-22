@@ -1,5 +1,3 @@
-"""Tests for proxy exit-IP geolocation coherence."""
-
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest

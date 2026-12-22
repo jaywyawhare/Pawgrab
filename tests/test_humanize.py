@@ -1,5 +1,3 @@
-"""Tests for human-like input emulation."""
-
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest

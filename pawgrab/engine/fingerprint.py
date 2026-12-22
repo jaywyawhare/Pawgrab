@@ -1,29 +1,11 @@
-"""Deterministic, coherent browser fingerprint profiles.
-
-CloakBrowser derives an entire fingerprint from a single seed
-(``--fingerprint=42069``): the same seed yields the same identity every launch,
-and every value (GPU, screen, hardware, timezone, UA) is internally consistent.
-That coherence matters more than the individual values — anti-bot systems
-cross-check the WebGL renderer against ``hardwareConcurrency``, the viewport
-against ``screen``, the timezone against ``Accept-Language``, and flag any
-combination that couldn't come from one real machine.
-
-Pawgrab previously picked each of these independently at random per context, so
-a session could shift identity between pages and occasionally emit an incoherent
-mix.  ``build_profile(seed)`` instead draws every value from one seeded RNG,
-locked to a coherent OS/browser identity that also matches the curl_cffi TLS
-impersonation target used for plain HTTP fetches (``profile.impersonate_target``
-— a Safari UA never pairs with a Chrome JA3, and vice versa).  Passing the same
-seed — e.g. derived from a session id — keeps one stable identity across a whole
-session.
-"""
-
 from __future__ import annotations
 
 import random
 from dataclasses import dataclass
 
-PLATFORMS = ("macos", "windows")
+from pawgrab.config import settings
+
+_PLATFORMS = ("macos", "windows")
 
 
 _APPLE_GPU_PROFILES = (
@@ -76,18 +58,9 @@ _TZ_LOCALE = (
 )
 
 
-_SAFARI_VERSIONS = (
-    ("17.5", "safari170"),
-    ("17.6", "safari170"),
-    ("18.0", "safari180"),
-    ("18.3", "safari184"),
-    ("18.4", "safari184"),
-)
-_SAFARI_UA_TEMPLATE = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/{webkit} (KHTML, like Gecko) Version/{version} Safari/{webkit}"
-_CHROME_VERSIONS = (
-    ("136.0.0.0", "chrome136"),
-    ("131.0.0.0", "chrome131"),
-)
+SAFARI_VERSIONS = ("17.5", "17.6", "18.0", "18.3", "18.4")
+SAFARI_UA_TEMPLATE = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{version} Safari/605.1.15"
+_CHROME_VERSIONS = ("136.0.0.0", "131.0.0.0")
 _CHROME_UA_TEMPLATE = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{version} Safari/537.36"
 _SEED_MIN = 10_000
 _SEED_MAX = 99_999
@@ -95,8 +68,6 @@ _SEED_MAX = 99_999
 
 @dataclass(frozen=True, slots=True)
 class FingerprintProfile:
-    """A coherent, reproducible browser identity derived from one seed."""
-
     seed: int
     user_agent: str
     platform: str
@@ -111,11 +82,9 @@ class FingerprintProfile:
     accept_language: str
     max_touch_points: int
 
-    impersonate_target: str
-
 
 def _seed_from(value) -> int:
-    """Coerce an arbitrary seed value (int/str/None) into an int in range."""
+    """A seed as an int; 0 means none was given."""
     if isinstance(value, int) and value:
         return value
     if isinstance(value, str) and value:
@@ -124,58 +93,36 @@ def _seed_from(value) -> int:
 
 
 def _resolve_platform(platform: str | None) -> str:
-    if platform in PLATFORMS:
+    if platform in _PLATFORMS:
         return platform
-    from pawgrab.config import settings
-
-    return settings.fingerprint_platform if settings.fingerprint_platform in PLATFORMS else "macos"
+    return settings.fingerprint_platform if settings.fingerprint_platform in _PLATFORMS else "macos"
 
 
 def build_profile(seed=None, platform: str | None = None) -> FingerprintProfile:
-    """Build a coherent fingerprint profile.
-
-    ``seed`` may be an int, a string (e.g. a session id, hashed deterministically),
-    or ``None``/``0`` for a fresh random identity.  A non-zero seed always yields
-    the same profile, so a session can keep one stable identity across pages.
-
-    ``platform`` selects the OS identity ("macos" → Safari, "windows" → Chrome);
-    defaults to ``settings.fingerprint_platform``.
+    """Build a coherent browser identity.
+    @param seed int | str - a non-zero seed always gives the same profile; random when empty
+    @param platform str - macos (Safari) or windows (Chrome); from the settings when omitted
     """
-    resolved = _seed_from(seed)
-    if not resolved:
-        resolved = random.randint(_SEED_MIN, _SEED_MAX)
+    resolved = _seed_from(seed) or random.randint(_SEED_MIN, _SEED_MAX)
     rng = random.Random(resolved)
-    os_platform = _resolve_platform(platform)
-    if os_platform == "windows":
-        renderers, concurrencies, weights = zip(*_WINDOWS_GPU_PROFILES, strict=True)
-        renderer = rng.choices(renderers, weights=weights, k=1)[0]
-        idx = renderers.index(renderer)
-        hw = concurrencies[idx]
-        if "RTX" in renderer or "Radeon" in renderer:
-            device_memory = rng.choice((8, 16))
-        else:
-            device_memory = rng.choice((8, 16, 32))
-        viewport = dict(rng.choice(_WIN_VIEWPORTS))
-        version, impersonate_target = rng.choice(_CHROME_VERSIONS)
-        user_agent = _CHROME_UA_TEMPLATE.format(version=version)
-        platform_str, vendor = "Win32", "Google Inc."
-        webgl_vendor = "Google Inc. (NVIDIA)"
+    windows = _resolve_platform(platform) == "windows"
+    renderers, concurrencies, weights = zip(*(_WINDOWS_GPU_PROFILES if windows else _APPLE_GPU_PROFILES), strict=True)
+    renderer = rng.choices(renderers, weights=weights, k=1)[0]
+    if windows:
+        device_memory = rng.choice((8, 16) if "RTX" in renderer or "Radeon" in renderer else (8, 16, 32))
+        viewport = rng.choice(_WIN_VIEWPORTS)
+        user_agent = _CHROME_UA_TEMPLATE.format(version=rng.choice(_CHROME_VERSIONS))
+        platform_str, vendor, webgl_vendor = "Win32", "Google Inc.", "Google Inc. (NVIDIA)"
     else:
-        renderers, concurrencies, weights = zip(*_APPLE_GPU_PROFILES, strict=True)
-        renderer = rng.choices(renderers, weights=weights, k=1)[0]
-        idx = renderers.index(renderer)
-        hw = concurrencies[idx]
         if "Pro" in renderer or "Max" in renderer:
             device_memory = rng.choice((16, 32))
         elif "Intel" in renderer:
             device_memory = rng.choice((4, 8))
         else:
             device_memory = 8
-        viewport = dict(rng.choice(_VIEWPORTS))
-        version, impersonate_target = rng.choice(_SAFARI_VERSIONS)
-        user_agent = _SAFARI_UA_TEMPLATE.format(version=version, webkit="605.1.15")
-        platform_str, vendor = "MacIntel", "Apple Computer, Inc."
-        webgl_vendor = "Apple Inc."
+        viewport = rng.choice(_VIEWPORTS)
+        user_agent = SAFARI_UA_TEMPLATE.format(version=rng.choice(SAFARI_VERSIONS))
+        platform_str, vendor, webgl_vendor = "MacIntel", "Apple Computer, Inc.", "Apple Inc."
     timezone, locale, accept_language = rng.choice(_TZ_LOCALE)
     return FingerprintProfile(
         seed=resolved,
@@ -184,15 +131,11 @@ def build_profile(seed=None, platform: str | None = None) -> FingerprintProfile:
         vendor=vendor,
         webgl_vendor=webgl_vendor,
         webgl_renderer=renderer,
-        hardware_concurrency=hw,
+        hardware_concurrency=concurrencies[renderers.index(renderer)],
         device_memory=device_memory,
-        viewport=viewport,
+        viewport=dict(viewport),
         timezone=timezone,
         locale=locale,
         accept_language=accept_language,
         max_touch_points=0,
-        impersonate_target=impersonate_target,
     )
-
-
-__all__ = ["FingerprintProfile", "PLATFORMS", "build_profile"]

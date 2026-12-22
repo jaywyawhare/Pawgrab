@@ -1,17 +1,3 @@
-"""Proxy exit-IP geolocation for fingerprint coherence.
-
-CloakBrowser's ``geoip=True`` resolves the proxy's exit IP to a timezone and
-locale so the browser's ``Intl`` timezone, ``navigator.language`` and geolocation
-all agree with the IP the site actually sees.  The classic residential-proxy tell
-is an IP in Sao Paulo behind a browser reporting ``America/New_York`` and
-``en-US`` — anti-bot systems flag that mismatch instantly.
-
-We make one HTTP call *through the proxy* to a free geo endpoint (no API key),
-then cache the result per proxy for the process lifetime with a TTL.  The lookup
-is best-effort: any failure returns ``None`` and the caller keeps its random
-profile, so geoip never blocks a fetch.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -21,6 +7,7 @@ from dataclasses import dataclass
 import structlog
 
 from pawgrab.config import settings
+from pawgrab.utils.url_safety import redact_url_creds
 
 logger = structlog.get_logger()
 
@@ -50,8 +37,6 @@ _DEFAULT_LOCALE = ("en-US", "en-US,en;q=0.9")
 
 @dataclass(frozen=True, slots=True)
 class ProxyGeo:
-    """Resolved geolocation for a proxy exit IP."""
-
     ip: str
     timezone: str
     locale: str
@@ -65,27 +50,15 @@ _cache: dict[str, tuple[float, ProxyGeo | None]] = {}
 _locks: dict[str, asyncio.Lock] = {}
 
 
-def _lock_for(proxy_url: str) -> asyncio.Lock:
-    lock = _locks.get(proxy_url)
-    if lock is None:
-        lock = asyncio.Lock()
-        _locks[proxy_url] = lock
-    return lock
-
-
 async def resolve_proxy_geo(proxy_url: str | None) -> ProxyGeo | None:
-    """Resolve a proxy's exit-IP geolocation, cached per proxy with a TTL.
-
-    Returns ``None`` when geoip coherence is disabled, no proxy is given, or the
-    lookup fails — the caller then keeps its randomized profile.
-    """
+    """Location of a proxy's exit address, cached per proxy; None when it is unknown or the feature is off."""
     if not proxy_url or not settings.geoip_coherence:
         return None
     now = time.monotonic()
     cached = _cache.get(proxy_url)
     if cached is not None and (now - cached[0]) < _CACHE_TTL_S:
         return cached[1]
-    async with _lock_for(proxy_url):
+    async with _locks.setdefault(proxy_url, asyncio.Lock()):
         cached = _cache.get(proxy_url)
         if cached is not None and (time.monotonic() - cached[0]) < _CACHE_TTL_S:
             return cached[1]
@@ -105,8 +78,6 @@ async def _lookup(proxy_url: str) -> ProxyGeo | None:
                 return None
             data = resp.json()
     except Exception as exc:
-        from pawgrab.utils.url_safety import redact_url_creds
-
         logger.debug("geoip_lookup_failed", proxy=redact_url_creds(proxy_url), error=str(exc))
         return None
     if not isinstance(data, dict) or data.get("status") != "success":
@@ -125,13 +96,10 @@ async def _lookup(proxy_url: str) -> ProxyGeo | None:
         longitude=float(data.get("lon", 0.0) or 0.0),
         country=country,
     )
-    from pawgrab.utils.url_safety import redact_url_creds
-
     logger.info("geoip_resolved", proxy=redact_url_creds(proxy_url), ip=geo.ip, tz=geo.timezone, country=country)
     return geo
 
 
 def clear_cache() -> None:
-    """Drop all cached geo lookups (used by tests)."""
     _cache.clear()
     _locks.clear()
