@@ -1,8 +1,3 @@
-"""Crawl strategies: BFS, DFS, and BestFirst (priority queue) crawling.
-URLScorer scores discovered URLs by relevance heuristics.
-Each strategy manages its own frontier and returns the next URL to visit.
-"""
-
 from __future__ import annotations
 
 import heapq
@@ -13,13 +8,6 @@ from urllib.parse import urlparse
 
 
 class URLScorer:
-    """Score URLs by relevance heuristics for priority-based crawling.
-    Scoring factors:
-      - Keyword presence in path/query (configurable)
-      - Path depth (shorter = higher priority)
-      - Known high-value path patterns
-    """
-
     _HIGH_VALUE_PATTERNS = re.compile(
         r"/(article|blog|post|news|docs|guide|tutorial|product|page|category)",
         re.IGNORECASE,
@@ -33,7 +21,7 @@ class URLScorer:
         self.keywords = [k.lower() for k in (keywords or [])]
 
     def score(self, url: str) -> float:
-        """Score a URL from 0.0 (low priority) to 1.0 (high priority)."""
+        """Priority of a URL, from 0.0 to 1.0."""
         parsed = urlparse(url)
         path = parsed.path.lower()
         score = 0.5
@@ -43,10 +31,8 @@ class URLScorer:
         elif depth >= 5:
             score -= 0.15
         url_lower = url.lower()
-        for keyword in self.keywords:
-            if keyword in url_lower:
-                score += 0.2
-                break
+        if any(keyword in url_lower for keyword in self.keywords):
+            score += 0.2
         if self._HIGH_VALUE_PATTERNS.search(path):
             score += 0.1
         if self._LOW_VALUE_PATTERNS.search(path):
@@ -58,38 +44,28 @@ class URLScorer:
 
 
 class CrawlStrategy(ABC):
-    """Abstract base for crawl strategies."""
-
     @abstractmethod
     def add(self, url: str, depth: int) -> None:
         """Add a URL to the frontier."""
-        ...
 
     @abstractmethod
     def next(self) -> tuple[str, int] | None:
-        """Get the next URL to visit. Returns (url, depth) or None if empty."""
-        ...
+        """The next (url, depth) to visit, or None when there is none."""
 
     @abstractmethod
     def __len__(self) -> int: ...
+
     @property
     def is_empty(self) -> bool:
         return len(self) == 0
 
 
-class BFSStrategy(CrawlStrategy):
-    """Breadth-first search: visit URLs in FIFO order."""
-
+class _QueueStrategy(CrawlStrategy):
     def __init__(self):
         self._queue: deque[tuple[str, int]] = deque()
 
     def add(self, url: str, depth: int) -> None:
         self._queue.append((url, depth))
-
-    def next(self) -> tuple[str, int] | None:
-        if self._queue:
-            return self._queue.popleft()
-        return None
 
     def __len__(self) -> int:
         return len(self._queue)
@@ -98,32 +74,17 @@ class BFSStrategy(CrawlStrategy):
         return list(self._queue)
 
 
-class DFSStrategy(CrawlStrategy):
-    """Depth-first search: visit URLs in LIFO order (deeper pages first)."""
-
-    def __init__(self):
-        self._stack: list[tuple[str, int]] = []
-
-    def add(self, url: str, depth: int) -> None:
-        self._stack.append((url, depth))
-
+class BFSStrategy(_QueueStrategy):
     def next(self) -> tuple[str, int] | None:
-        if self._stack:
-            return self._stack.pop()
-        return None
+        return self._queue.popleft() if self._queue else None
 
-    def __len__(self) -> int:
-        return len(self._stack)
 
-    def to_list(self) -> list[tuple[str, int]]:
-        return list(self._stack)
+class DFSStrategy(_QueueStrategy):
+    def next(self) -> tuple[str, int] | None:
+        return self._queue.pop() if self._queue else None
 
 
 class BestFirstStrategy(CrawlStrategy):
-    """Best-first search: visit highest-scored URLs first.
-    Uses a max-heap (negated scores for Python's min-heap).
-    """
-
     def __init__(self, scorer: URLScorer | None = None):
         self.scorer = scorer or URLScorer()
         self._heap: list[tuple[float, int, str, int]] = []
@@ -152,14 +113,13 @@ def get_strategy(
     *,
     keywords: list[str] | None = None,
 ) -> CrawlStrategy:
-    """Create a crawl strategy by name."""
+    """Create a crawl strategy: bfs, dfs or best_first."""
     match name:
         case "bfs":
             return BFSStrategy()
         case "dfs":
             return DFSStrategy()
         case "best_first":
-            scorer = URLScorer(keywords=keywords)
-            return BestFirstStrategy(scorer=scorer)
+            return BestFirstStrategy(scorer=URLScorer(keywords=keywords))
         case _:
             raise ValueError(f"Unknown crawl strategy: {name}")

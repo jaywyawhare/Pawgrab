@@ -1,16 +1,3 @@
-"""Next-page detection for stitching multi-page articles/listings.
-
-Many articles and listings split a single logical document across numbered pages.
-``find_next_url`` locates the "next page" link so the scrape path can stitch the
-bodies together into one result. Detection order (most to least reliable):
-
-  1. ``<link rel="next">`` in <head> — the canonical signal.
-  2. ``<a rel="next">`` anywhere in the body.
-  3. An anchor whose visible text / aria-label is a next-page affordance
-     ("next", "next page", "›", "»", "older posts"), excluding "next" that is
-     clearly something else (e.g. "next day").
-"""
-
 from __future__ import annotations
 
 import re
@@ -19,13 +6,13 @@ from urllib.parse import urljoin
 from pawgrab.utils.text import make_soup
 
 _NEXT_TEXT_RE = re.compile(
-    r"^\s*[‹«]?\s*(?:next(?:\s+page)?|older(?:\s+posts?)?|more)\s*[›»→>]*\s*$" r"|^\s*(?:›|»|→|>>)\s*$",
+    r"^\s*[‹«]?\s*(?:next(?:\s+page)?|older(?:\s+posts?)?|more)\s*[›»→>]*\s*$|^\s*(?:›|»|→|>>)\s*$",
     re.IGNORECASE,
 )
 
 
 def find_next_url(html: str, base_url: str) -> str | None:
-    """Return the absolute URL of the next page, or None if there isn't one."""
+    """Absolute URL of the next page, or None when there is none."""
     if not html or not html.strip():
         return None
     try:

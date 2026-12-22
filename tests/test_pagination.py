@@ -1,5 +1,3 @@
-"""Tests for next-page detection used in pagination stitching."""
-
 import pytest
 
 from pawgrab.engine.pagination import find_next_url

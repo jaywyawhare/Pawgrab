@@ -1,18 +1,33 @@
-"""Sitemap discovery and URL extraction."""
-
 from __future__ import annotations
 
-from urllib.parse import urlparse
+import asyncio
+import gzip
+import io
+import time
+from urllib.parse import urljoin, urlparse
 
 import structlog
+from bs4 import BeautifulSoup
+from curl_cffi import CurlOpt
 from curl_cffi.requests import AsyncSession
 
 from pawgrab.config import settings
-from pawgrab.utils.xmlsafe import safe_fromstring as _safe_parse
+from pawgrab.engine.robots import crawl_hints
+from pawgrab.utils.url import get_base_url
+from pawgrab.utils.url_safety import assert_public_url, get_public
+from pawgrab.utils.xmlsafe import safe_fromstring
 
 logger = structlog.get_logger()
 _SITEMAP_PATHS = ["/sitemap.xml", "/sitemap_index.xml", "/wp-sitemap.xml"]
 _MAX_SITEMAP_DEPTH = 3
+_MAX_SITEMAPS = 200
+_SITEMAP_CONCURRENCY = 5
+_MAX_SITEMAP_BYTES = 50 * 1024 * 1024
+_DISCOVERY_BUDGET_S = 60.0
+
+
+def _session() -> AsyncSession:
+    return AsyncSession(curl_options={CurlOpt.MAXFILESIZE_LARGE: _MAX_SITEMAP_BYTES})
 
 
 async def discover_urls(
@@ -21,22 +36,64 @@ async def discover_urls(
     include_subdomains: bool = False,
     limit: int = 5000,
 ) -> tuple[list[str], str]:
-    """Discover URLs via sitemap.xml, falling back to homepage link extraction.
-
-    Returns (urls, source) where source is "sitemap" or "crawl".
+    """Find a site's URLs in its sitemaps, or else in the links of its homepage.
+    @return tuple - the URLs, and sitemap or crawl for where they came from
     """
-    parsed = urlparse(url)
-    base = f"{parsed.scheme}://{parsed.netloc}"
-    for path in _SITEMAP_PATHS:
-        sitemap_url = base + path
-        urls = await _fetch_sitemap(sitemap_url, limit=limit)
+    deadline = time.monotonic() + _DISCOVERY_BUDGET_S
+    await assert_public_url(url)
+    base = get_base_url(url)
+    domain = _host(url)
+    seen: set[str] = set()
+    try:
+        _, declared = await crawl_hints(url)
+    except Exception:
+        declared = []
+    if declared:
+        found = await _fetch_all(declared, limit=limit, depth=0, seen=seen, deadline=deadline)
+        urls = _scoped(found, domain, include_subdomains)
         if urls:
-            if not include_subdomains:
-                domain = parsed.netloc.split(":")[0]
-                urls = [u for u in urls if _matches_domain(u, domain)]
             return urls[:limit], "sitemap"
-    urls = await _extract_homepage_links(url, base, include_subdomains=include_subdomains)
+    for path in _SITEMAP_PATHS:
+        urls = _scoped(await _fetch_sitemap(base + path, limit=limit, seen=seen, deadline=deadline), domain, include_subdomains)
+        if urls:
+            return urls[:limit], "sitemap"
+    urls = await _extract_homepage_links(url, include_subdomains=include_subdomains)
     return urls[:limit], "crawl"
+
+
+def _host(url: str) -> str:
+    return (urlparse(url).hostname or "").lower()
+
+
+def _in_scope(host: str, domain: str, include_subdomains: bool) -> bool:
+    """Whether a host belongs to the site; ``www`` and the bare name are the same site."""
+    host, domain = host.removeprefix("www."), domain.removeprefix("www.")
+    return host == domain or (include_subdomains and host.endswith("." + domain))
+
+
+def _scoped(urls: list[str], domain: str, include_subdomains: bool) -> list[str]:
+    return [u for u in dict.fromkeys(urls) if u.startswith(("http://", "https://")) and _in_scope(_host(u), domain, include_subdomains)]
+
+
+async def _fetch_all(sitemaps: list[str], *, limit: int, depth: int, seen: set[str], deadline: float) -> list[str]:
+    """Fetch sitemaps a few at a time, in order, until *limit* page URLs are collected."""
+    pages: list[str] = []
+    for i in range(0, len(sitemaps), _SITEMAP_CONCURRENCY):
+        if len(pages) >= limit:
+            break
+        batch = [_fetch_sitemap(u, limit=limit, depth=depth, seen=seen, deadline=deadline) for u in sitemaps[i : i + _SITEMAP_CONCURRENCY]]
+        for found in await asyncio.gather(*batch):
+            pages.extend(found)
+    return pages[:limit]
+
+
+def _body_text(resp) -> str:
+    """Sitemap text, decompressing ``.xml.gz`` files served as plain downloads."""
+    content = getattr(resp, "content", None)
+    if isinstance(content, bytes) and content[:2] == b"\x1f\x8b":
+        with gzip.GzipFile(fileobj=io.BytesIO(content)) as f:
+            return f.read(_MAX_SITEMAP_BYTES).decode("utf-8", errors="replace")
+    return resp.text
 
 
 async def _fetch_sitemap(
@@ -45,117 +102,78 @@ async def _fetch_sitemap(
     limit: int = 5000,
     depth: int = 0,
     seen: set[str] | None = None,
+    deadline: float = float("inf"),
 ) -> list[str]:
-    """Fetch a sitemap and return *page* URLs, recursing into sitemap indexes.
-
-    A ``<sitemapindex>`` lists child sitemaps, not pages; we fetch each child (up
-    to ``_MAX_SITEMAP_DEPTH``) and aggregate their ``<url>`` locs so callers get
-    real page URLs instead of sitemap-XML URLs.
+    """Page URLs of a sitemap, following sitemap indexes down to their children.
+    @param seen set[str] - sitemaps already fetched
+    @param deadline float - monotonic time after which nothing new is fetched
     """
     seen = seen if seen is not None else set()
-    if url in seen or depth > _MAX_SITEMAP_DEPTH:
+    if time.monotonic() > deadline or url in seen or depth > _MAX_SITEMAP_DEPTH or len(seen) >= _MAX_SITEMAPS:
         return []
     seen.add(url)
     try:
-        async with AsyncSession() as session:
-            resp = await session.get(url, timeout=settings.sitemap_fetch_timeout, allow_redirects=True)
+        async with _session() as session:
+            resp = await get_public(session, url, timeout=settings.sitemap_fetch_timeout)
         if resp.status_code != 200:
             return []
-        kind, locs = _parse_sitemap(resp.text)
+        kind, locs = _parse_sitemap(_body_text(resp))
     except Exception as exc:
         logger.info("sitemap_fetch_failed", url=url, error=str(exc))
         return []
     if kind != "index":
         return locs[:limit]
-    pages: list[str] = []
-    for child in locs:
-        if len(pages) >= limit:
-            break
-        pages.extend(await _fetch_sitemap(child, limit=limit - len(pages), depth=depth + 1, seen=seen))
-    return pages[:limit]
+    return await _fetch_all(locs, limit=limit, depth=depth + 1, seen=seen, deadline=deadline)
 
 
 def _parse_sitemap(xml_text: str) -> tuple[str, list[str]]:
-    """Parse sitemap XML into ``(kind, locs)`` where kind is 'index' or 'urlset'."""
+    """Parse sitemap XML.
+    @return tuple - index or urlset, and the URLs it lists
+    """
     try:
-        root = _safe_parse(xml_text)
+        root = safe_fromstring(xml_text)
     except Exception:
         return "urlset", []
-    ns = ""
-    if root.tag.startswith("{"):
-        ns = root.tag.split("}")[0] + "}"
-    index_locs: list[str] = []
-    for sitemap in root.findall(f"{ns}sitemap"):
-        loc = sitemap.find(f"{ns}loc")
-        if loc is not None and loc.text:
-            index_locs.append(loc.text.strip())
-    if index_locs:
-        return "index", index_locs
-    page_locs: list[str] = []
-    for url_elem in root.findall(f"{ns}url"):
-        loc = url_elem.find(f"{ns}loc")
-        if loc is not None and loc.text:
-            page_locs.append(loc.text.strip())
-    return "urlset", page_locs
+    ns = root.tag.split("}")[0] + "}" if root.tag.startswith("{") else ""
 
+    def locs(entry: str) -> list[str]:
+        found = (el.find(f"{ns}loc") for el in root.findall(f"{ns}{entry}"))
+        return [loc.text.strip() for loc in found if loc is not None and loc.text]
 
-def _parse_sitemap_xml(xml_text: str, *, limit: int = 5000) -> list[str]:
-    """Parse sitemap XML, extracting <loc> tags (flat; index or urlset)."""
-    _kind, locs = _parse_sitemap(xml_text)
-    return locs[:limit]
-
-
-def _matches_domain(url: str, domain: str) -> bool:
-    """Check if URL belongs to the given domain (exact match)."""
-    try:
-        host = urlparse(url).netloc.split(":")[0]
-        return host == domain
-    except Exception:
-        return False
+    children = locs("sitemap")
+    return ("index", children) if children else ("urlset", locs("url"))
 
 
 async def _extract_homepage_links(
     url: str,
-    base: str,
     *,
     include_subdomains: bool = False,
 ) -> list[str]:
-    """Fallback: fetch homepage and extract all same-domain links."""
+    """Links on the homepage that stay on the site."""
     try:
-        async with AsyncSession() as session:
-            resp = await session.get(url, timeout=settings.sitemap_fetch_timeout, allow_redirects=True)
+        async with _session() as session:
+            resp = await get_public(session, url, timeout=settings.sitemap_fetch_timeout)
         if resp.status_code != 200:
             return []
     except Exception:
         return []
-    from bs4 import BeautifulSoup
-
     try:
         soup = BeautifulSoup(resp.text, "html.parser")
     except Exception:
         return []
-    parsed_base = urlparse(base)
-    domain = parsed_base.netloc.split(":")[0]
+    domain = _host(url)
+    base_tag = soup.find("base", href=True)
+    page_url = urljoin(url, base_tag["href"]) if base_tag else url
     seen: set[str] = set()
     urls: list[str] = []
     for a_tag in soup.find_all("a", href=True):
-        href = a_tag["href"]
-        if href.startswith("/"):
-            href = base + href
-        elif not href.startswith("http"):
+        try:
+            parsed = urlparse(urljoin(page_url, a_tag["href"].strip()))
+        except ValueError:
             continue
-        parsed = urlparse(href)
-        if parsed.scheme not in ("http", "https"):
+        if parsed.scheme not in ("http", "https") or not _in_scope((parsed.hostname or "").lower(), domain, include_subdomains):
             continue
-        host = parsed.netloc.split(":")[0]
-        if include_subdomains:
-            if not host.endswith(domain):
-                continue
-        else:
-            if host != domain:
-                continue
-        path = parsed.path.rstrip("/") or "/"
-        normalized = f"{parsed.scheme}://{parsed.netloc}{path}"
+        normalized = parsed._replace(path=parsed.path.rstrip("/") or "/", params="", fragment="").geturl()
         if normalized not in seen:
             seen.add(normalized)
             urls.append(normalized)

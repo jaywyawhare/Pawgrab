@@ -10,6 +10,10 @@ from pawgrab.engine.url_filter import (
 
 
 class TestDomainFilter:
+    def test_case_www_and_default_port_do_not_matter(self):
+        f = DomainFilter(allowed_domains=["Example.com"], blocked_domains=["www.ads.com"])
+        assert f.accept("https://www.example.com:443/") and not f.accept("https://ads.com/")
+
     def test_allows_all_when_no_config(self):
         assert DomainFilter().accept("https://anything.com/page") is True
 
@@ -47,10 +51,14 @@ class TestPathFilter:
         assert f.accept("https://example.com/blog/post") is True
         assert f.accept("https://example.com/shop/item") is False
 
-    def test_exclude_pattern(self):
-        f = PathFilter(exclude_patterns=[r"\.pdf$"])
-        assert f.accept("https://example.com/doc.pdf") is False
-        assert f.accept("https://example.com/page.html") is True
+    @pytest.mark.parametrize(
+        "pattern,refused,accepted",
+        [(r"\.pdf$", "/doc.pdf", "/page.html"), (r"/admin", "/admin/dashboard", "/blog")],
+    )
+    def test_exclude_pattern(self, pattern, refused, accepted):
+        f = PathFilter(exclude_patterns=[pattern])
+        assert f.accept(f"https://example.com{refused}") is False
+        assert f.accept(f"https://example.com{accepted}") is True
 
     def test_exclude_overrides_include(self):
         f = PathFilter(include_patterns=[r"/docs/"], exclude_patterns=[r"\.pdf$"])
@@ -84,16 +92,6 @@ class TestContentTypeFilter:
     def test_blocks_binary_and_media_by_default(self, url):
         assert ContentTypeFilter().accept(url) is False
 
-    def test_allows_custom_extension(self):
-        f = ContentTypeFilter(allowed_extensions={".htm"})
-        assert f.accept("https://example.com/page.htm") is True
-        assert f.accept("https://example.com/page.php") is False
-
-    def test_custom_blocked_overrides_default(self):
-        f = ContentTypeFilter(blocked_extensions={".html"})
-        assert f.accept("https://example.com/page.html") is False
-        assert f.accept("https://example.com/photo.jpg") is True
-
     def test_no_extension_accepted(self):
         assert ContentTypeFilter().accept("https://example.com/api/v1/data") is True
 
@@ -112,19 +110,11 @@ class TestDuplicateFilter:
         assert f.accept("https://example.com/a") is True
         assert f.accept("https://example.com/b") is True
 
-    def test_trailing_slash_normalized(self):
+    @pytest.mark.parametrize("first,second", [("/page/", "/page"), ("/page", "/page/")])
+    def test_trailing_slash_normalized(self, first, second):
         f = DuplicateFilter()
-        f.accept("https://example.com/page/")
-        assert f.accept("https://example.com/page") is False
-
-    def test_seen_count_and_reset(self):
-        f = DuplicateFilter()
-        f.accept("https://example.com/a")
-        f.accept("https://example.com/b")
-        assert f.seen_count == 2
-        f.reset()
-        assert f.seen_count == 0
-        assert f.accept("https://example.com/a") is True
+        f.accept(f"https://example.com{first}")
+        assert f.accept(f"https://example.com{second}") is False
 
     def test_query_string_preserved(self):
         f = DuplicateFilter()

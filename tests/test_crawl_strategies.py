@@ -1,5 +1,3 @@
-"""Tests for Phase 4: Crawl strategies and URL filters."""
-
 import pytest
 
 from pawgrab.engine.crawl_strategy import (
@@ -8,13 +6,6 @@ from pawgrab.engine.crawl_strategy import (
     DFSStrategy,
     URLScorer,
     get_strategy,
-)
-from pawgrab.engine.url_filter import (
-    ContentTypeFilter,
-    DomainFilter,
-    DuplicateFilter,
-    FilterChain,
-    PathFilter,
 )
 
 
@@ -108,80 +99,3 @@ class TestStrategyFactory:
     def test_unknown_raises(self):
         with pytest.raises(ValueError):
             get_strategy("unknown")
-
-
-class TestDomainFilter:
-    def test_allowed_domains(self):
-        f = DomainFilter(allowed_domains=["example.com"])
-        assert f.accept("https://example.com/page")
-        assert not f.accept("https://other.com/page")
-
-    def test_blocked_domains(self):
-        f = DomainFilter(blocked_domains=["bad.com"])
-        assert f.accept("https://good.com/page")
-        assert not f.accept("https://bad.com/page")
-
-    def test_no_restrictions(self):
-        f = DomainFilter()
-        assert f.accept("https://anything.com")
-
-
-class TestPathFilter:
-    def test_include_patterns(self):
-        f = PathFilter(include_patterns=[r"/blog/", r"/article/"])
-        assert f.accept("https://example.com/blog/post-1")
-        assert not f.accept("https://example.com/contact")
-
-    def test_exclude_patterns(self):
-        f = PathFilter(exclude_patterns=[r"/admin", r"/login"])
-        assert f.accept("https://example.com/blog")
-        assert not f.accept("https://example.com/admin/dashboard")
-
-
-class TestContentTypeFilter:
-    def test_blocks_images(self):
-        f = ContentTypeFilter()
-        assert not f.accept("https://example.com/photo.jpg")
-        assert not f.accept("https://example.com/style.css")
-
-    def test_allows_html(self):
-        f = ContentTypeFilter()
-        assert f.accept("https://example.com/page")
-        assert f.accept("https://example.com/page.html")
-
-
-class TestDuplicateFilter:
-    def test_deduplication(self):
-        f = DuplicateFilter()
-        assert f.accept("https://example.com/page")
-        assert not f.accept("https://example.com/page")
-
-    def test_normalizes_trailing_slash(self):
-        f = DuplicateFilter()
-        assert f.accept("https://example.com/page")
-        assert not f.accept("https://example.com/page/")
-
-    def test_reset(self):
-        f = DuplicateFilter()
-        f.accept("https://example.com/page")
-        f.reset()
-        assert f.accept("https://example.com/page")
-
-
-class TestFilterChain:
-    def test_all_must_pass(self):
-        chain = FilterChain(
-            [
-                DomainFilter(allowed_domains=["example.com"]),
-                PathFilter(exclude_patterns=[r"/admin"]),
-            ]
-        )
-        assert chain.accept("https://example.com/blog")
-        assert not chain.accept("https://example.com/admin")
-        assert not chain.accept("https://other.com/blog")
-
-    def test_add_method(self):
-        chain = FilterChain()
-        chain.add(DomainFilter(allowed_domains=["example.com"]))
-        assert chain.accept("https://example.com/page")
-        assert not chain.accept("https://other.com/page")
