@@ -1,124 +1,66 @@
-"""Plugin system for extending Pawgrab's scraping pipeline."""
-
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable
+import inspect
 from typing import Any
 
 import structlog
 
+from pawgrab.config import settings
+from pawgrab.engine.hooks import VALID_HOOKS
+
 logger = structlog.get_logger()
 
 
-class PluginHook:
-    """A named hook point in the pipeline that plugins can register to."""
-
-    __slots__ = ("_name", "_handlers")
-
-    def __init__(self, name: str):
-        self._name = name
-        self._handlers: list[Callable] = []
-
-    def register(self, handler: Callable):
-        self._handlers.append(handler)
-
-    async def fire(self, **kwargs) -> dict[str, Any]:
-        """Fire all registered handlers, passing kwargs. Returns merged results."""
-        result = {}
-        for handler in self._handlers:
-            try:
-                out = handler(**kwargs)
-                if hasattr(out, "__await__"):
-                    out = await out
-                if isinstance(out, dict):
-                    result.update(out)
-            except Exception as exc:
-                logger.warning("plugin_hook_error", hook=self._name, handler=handler.__name__, error=str(exc))
-        return result
-
-
 class PluginManager:
-    """Manages plugin registration and lifecycle."""
-
     def __init__(self):
         self._plugins: dict[str, Any] = {}
-        self._hooks: dict[str, PluginHook] = {}
-        self._register_default_hooks()
 
-    def _register_default_hooks(self):
-        """Register the standard pipeline hooks."""
-        for name in (
-            "before_fetch",
-            "after_fetch",
-            "before_extract",
-            "after_extract",
-            "before_convert",
-            "after_convert",
-            "on_error",
-            "on_challenge",
-            "before_cache_store",
-            "after_cache_hit",
-        ):
-            self._hooks[name] = PluginHook(name)
-
-    def get_hook(self, name: str) -> PluginHook:
-        if name not in self._hooks:
-            self._hooks[name] = PluginHook(name)
-        return self._hooks[name]
-
-    def register_plugin(self, name: str, plugin: Any):
-        """Register a plugin. The plugin should have methods matching hook names."""
+    def register_plugin(self, name: str, plugin: Any) -> None:
         self._plugins[name] = plugin
-        for hook_name, hook in self._hooks.items():
-            handler = getattr(plugin, hook_name, None)
-            if callable(handler):
-                hook.register(handler)
-                logger.info("plugin_hook_registered", plugin=name, hook=hook_name)
+        logger.info("plugin_registered", name=name, hooks=sorted(h for h in VALID_HOOKS if callable(getattr(plugin, h, None))))
 
     def load_plugin(self, module_path: str) -> bool:
-        """Load a plugin from a Python module path (e.g. 'mypackage.my_plugin')."""
+        """Load the Plugin class of a Python module; False if that fails."""
         try:
-            mod = importlib.import_module(module_path)
-            plugin_class = getattr(mod, "Plugin", None)
-            if plugin_class is None:
-                logger.warning("plugin_no_Plugin_class", module=module_path)
-                return False
-            instance = plugin_class()
-            name = getattr(instance, "name", module_path)
-            self.register_plugin(name, instance)
-            logger.info("plugin_loaded", name=name, module=module_path)
+            plugin = importlib.import_module(module_path).Plugin()
+            self.register_plugin(getattr(plugin, "name", module_path), plugin)
             return True
         except Exception as exc:
             logger.error("plugin_load_failed", module=module_path, error=str(exc))
             return False
 
-    async def fire(self, hook_name: str, **kwargs) -> dict[str, Any]:
-        """Fire a hook by name."""
-        hook = self._hooks.get(hook_name)
-        if hook:
-            return await hook.fire(**kwargs)
-        return {}
+    async def fire(self, event: str, **kwargs: Any) -> bool:
+        """Call an event on each plugin in load order; False if one of them failed."""
+        ok = True
+        for name, plugin in list(self._plugins.items()):
+            handler = getattr(plugin, event, None)
+            if not callable(handler):
+                continue
+            try:
+                out = handler(**kwargs)
+                if inspect.isawaitable(out):
+                    await out
+            except Exception as exc:
+                ok = False
+                logger.warning("plugin_failed", name=name, hook=event, error=str(exc))
+        return ok
 
     @property
-    def plugins(self) -> dict[str, Any]:
-        return dict(self._plugins)
+    def names(self) -> list[str]:
+        return list(self._plugins)
 
     @property
-    def hooks(self) -> list[str]:
-        return list(self._hooks.keys())
+    def cacheable(self) -> bool:
+        """Whether every plugin allows its results to be served from the cache."""
+        return all(getattr(p, "cacheable", True) for p in self._plugins.values())
 
 
 plugin_manager = PluginManager()
 
 
-def load_plugins_from_config():
-    """Load plugins specified in PAWGRAB_PLUGINS env var."""
-    from pawgrab.config import settings
-
-    if not settings.plugins:
-        return
+def load_plugins_from_config() -> None:
+    """Load the plugins listed in PAWGRAB_PLUGINS."""
     for module_path in settings.plugins.split(","):
-        module_path = module_path.strip()
-        if module_path:
-            plugin_manager.load_plugin(module_path)
+        if module_path.strip():
+            plugin_manager.load_plugin(module_path.strip())

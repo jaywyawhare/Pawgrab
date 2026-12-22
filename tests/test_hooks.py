@@ -1,5 +1,3 @@
-"""Tests for Phase 6: Lifecycle hooks."""
-
 import pytest
 
 from pawgrab.engine.hooks import HookManager
@@ -86,5 +84,4 @@ class TestHookManager:
         assert manager.registered_events == []
 
     async def test_fire_no_hooks(self, manager):
-
         await manager.fire("before_fetch", url="test")

@@ -1,8 +1,8 @@
-"""Memory-adaptive concurrency control."""
-
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 import structlog
 
@@ -10,24 +10,31 @@ from pawgrab.config import settings
 
 logger = structlog.get_logger()
 _mem_fallback_warned = False
+_CGROUP = Path("/sys/fs/cgroup")
+
+
+def _cgroup_percent() -> float:
+    """Memory use as a percentage of the cgroup v2 limit, or 0.0 without one."""
+    try:
+        limit = int((_CGROUP / "memory.max").read_text())
+        stat = dict(line.split() for line in (_CGROUP / "memory.stat").read_text().splitlines())
+        used = int((_CGROUP / "memory.current").read_text()) - int(stat.get("inactive_file", 0))
+        return used / limit * 100
+    except (OSError, ValueError, ZeroDivisionError):
+        return 0.0
 
 
 def _get_memory_percent() -> float:
-    """Get current system memory usage as a percentage.
+    """Memory use as a percentage of the system or the container, whichever is fuller."""
+    return max(_cgroup_percent(), _system_percent())
 
-    Tries /proc/meminfo (Linux/Docker), then psutil if installed.
-    Returns 0.0 with a one-time warning if neither is available.
-    """
+
+def _system_percent() -> float:
+    """Memory use as a percentage of the system, or 0.0 if it cannot be read."""
     global _mem_fallback_warned
     try:
         with open("/proc/meminfo") as f:
-            lines = f.readlines()
-        mem_info = {}
-        for line in lines:
-            parts = line.split()
-            if len(parts) >= 2:
-                key = parts[0].rstrip(":")
-                mem_info[key] = int(parts[1])
+            mem_info = {parts[0].rstrip(":"): int(parts[1]) for parts in map(str.split, f) if len(parts) >= 2}
         total = mem_info.get("MemTotal", 1)
         available = mem_info.get("MemAvailable", total)
         return ((total - available) / total) * 100
@@ -49,12 +56,6 @@ def _get_memory_percent() -> float:
 
 
 class MemoryAdaptiveDispatcher:
-    """Dynamically adjusts concurrency based on system memory usage.
-
-    When memory exceeds the threshold, concurrency is reduced.
-    When memory recovers, concurrency is gradually restored.
-    """
-
     def __init__(
         self,
         min_concurrency: int | None = None,
@@ -62,12 +63,13 @@ class MemoryAdaptiveDispatcher:
         memory_threshold: float | None = None,
         check_interval: float = 5.0,
     ):
-        self._min = min_concurrency or settings.min_concurrency
         self._max = max_concurrency or settings.max_concurrency
+        self._min = min(min_concurrency or settings.min_concurrency, self._max)
         self._threshold = memory_threshold or settings.memory_threshold_percent
         self._check_interval = check_interval
         self._current_concurrency = self._max
         self._semaphore = asyncio.Semaphore(self._max)
+        self._to_withhold = 0
         self._monitor_task: asyncio.Task | None = None
         self._running = False
 
@@ -105,25 +107,30 @@ class MemoryAdaptiveDispatcher:
 
     def release(self) -> None:
         """Release a concurrency slot."""
-        self._semaphore.release()
+        if self._to_withhold:
+            self._to_withhold -= 1
+        else:
+            self._semaphore.release()
+
+    @asynccontextmanager
+    async def slot(self):
+        """Hold a concurrency slot for the length of a block."""
+        await self.acquire()
+        try:
+            yield
+        finally:
+            self.release()
 
     async def _adjust_semaphore(self, new_level: int) -> None:
-        """Adjust semaphore capacity without replacing it (preserves waiters)."""
-        diff = new_level - self._current_concurrency
-        if diff > 0:
-            for _ in range(diff):
-                self._semaphore.release()
-            self._current_concurrency = new_level
-        elif diff < 0:
-            acquired = 0
-            for _ in range(-diff):
-                try:
-                    async with asyncio.timeout(0):
-                        await self._semaphore.acquire()
-                    acquired += 1
-                except TimeoutError:
-                    break
-            self._current_concurrency -= acquired
+        """Change the number of slots, keeping current holders and waiters."""
+        for _ in range(new_level - self._current_concurrency):
+            self.release()
+        for _ in range(self._current_concurrency - new_level):
+            if self._semaphore.locked():
+                self._to_withhold += 1
+            else:
+                await self._semaphore.acquire()
+        self._current_concurrency = new_level
 
     async def _monitor_loop(self) -> None:
         """Periodically check memory and adjust concurrency."""

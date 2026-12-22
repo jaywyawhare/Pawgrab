@@ -1,16 +1,8 @@
-"""Capability self-diagnosis — report which features are usable with the current config.
-
-Unlike the infra ``/health`` check (redis/browser/memory liveness), this reports,
-per capability, whether it will actually *work* given the configured keys, proxies,
-and backends. The guiding rule is conservative: a capability is only ``ok`` when it
-is provably usable without side effects; something configured but unverifiable (a
-local Ollama endpoint, proxies not yet health-checked) is ``warn``, not ``ok``, so
-the report never over-promises. Optional features that are simply absent are ``off``.
-"""
-
 from __future__ import annotations
 
+from pawgrab import dependencies
 from pawgrab.config import settings
+from pawgrab.utils.url_safety import redact_url_creds
 
 _LLM_KEY_FIELDS = {
     "openai": "openai_api_key",
@@ -20,7 +12,7 @@ _LLM_KEY_FIELDS = {
 
 
 def _cap(status: str, message: str, **detail) -> dict:
-    """Build one capability result; extra kwargs become its ``detail`` payload."""
+    """One capability result; extra arguments become its detail."""
     out = {"status": status, "message": message}
     if detail:
         out["detail"] = detail
@@ -28,9 +20,9 @@ def _cap(status: str, message: str, **detail) -> dict:
 
 
 def _llm_capability(provider: str) -> dict:
-    """Readiness of one LLM provider: ollama is local (warn, unverifiable), others need a key."""
+    """Readiness of an LLM provider; a local Ollama cannot be verified here."""
     if provider == "ollama":
-        return _cap("warn", f"local Ollama at {settings.ollama_base_url} (not verified)", provider=provider)
+        return _cap("warn", f"local Ollama at {redact_url_creds(settings.ollama_base_url)} (not verified)", provider=provider)
     key = getattr(settings, _LLM_KEY_FIELDS.get(provider, ""), "")
     if key:
         return _cap("ok", f"{provider} key configured", provider=provider)
@@ -38,7 +30,7 @@ def _llm_capability(provider: str) -> dict:
 
 
 def _llm() -> dict:
-    """Readiness of the active LLM provider, annotated with the fallback's status."""
+    """Readiness of the active LLM provider, with its fallback's status."""
     cap = _llm_capability(settings.llm_provider)
     fb = settings.llm_fallback_provider
     if fb and fb != settings.llm_provider:
@@ -47,7 +39,6 @@ def _llm() -> dict:
 
 
 def _captcha() -> dict:
-    """Readiness of the captcha solver: needs both a provider and an API key."""
     provider, key = settings.captcha_provider, settings.captcha_api_key
     if provider and key:
         return _cap("ok", f"{provider} solver configured", provider=provider)
@@ -57,12 +48,8 @@ def _captcha() -> dict:
 
 
 def _proxies() -> dict:
-    """Readiness of the proxy pool: off if none configured, ok only once health checks pass."""
-    configured = bool(settings.proxy_url or settings.proxy_urls or settings.proxy_urls_premium)
-    if not configured:
+    if not (settings.proxy_url or settings.proxy_urls or settings.proxy_urls_premium):
         return _cap("off", "no proxies configured (optional)")
-    from pawgrab import dependencies
-
     pool = dependencies._proxy_pool
     if pool is None:
         return _cap("warn", "proxies configured, pool not started (health-checks on startup)")
@@ -73,7 +60,6 @@ def _proxies() -> dict:
 
 
 def _search() -> dict:
-    """Readiness of search: keyless engines are ok, the google provider needs a key and CX."""
     provider = settings.search_provider
     if provider == "google":
         if settings.google_search_api_key and settings.google_search_cx:
@@ -83,7 +69,6 @@ def _search() -> dict:
 
 
 def _storage() -> dict:
-    """Readiness of storage: local filesystem is ok, s3 needs a bucket and credentials."""
     backend = settings.storage_backend
     if backend == "s3":
         if settings.s3_bucket and settings.s3_access_key and settings.s3_secret_key:
@@ -93,9 +78,6 @@ def _storage() -> dict:
 
 
 def _browser() -> dict:
-    """Readiness of the browser: ok when a pool is running, warn when configured but unverified."""
-    from pawgrab import dependencies
-
     pool = dependencies._browser_pool
     if pool is not None and getattr(pool, "_started", False):
         return _cap("ok", "browser pool running", pool=pool.stats())
@@ -105,11 +87,7 @@ def _browser() -> dict:
 
 
 def run_diagnostics() -> dict:
-    """Collect per-capability readiness. ``ok`` only when provably usable; see module docstring.
-
-    Overall status is ``degraded`` when a capability the operator explicitly
-    selected is misconfigured (``warn`` on llm/search/storage), else ``ok``.
-    """
+    """Readiness of every capability; degraded when a selected one is misconfigured."""
     caps: dict[str, dict] = {
         "fetch": _cap("ok", "HTTP fetch via curl_cffi TLS impersonation"),
         "browser": _browser(),

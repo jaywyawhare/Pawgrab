@@ -1,126 +1,150 @@
+import sys
+import types
+from unittest.mock import AsyncMock, patch
+
 import pytest
 
-from pawgrab.engine.plugins import PluginHook, PluginManager
+from pawgrab.config import settings
+from pawgrab.engine import plugins as plugins_module
+from pawgrab.engine.fetcher import FetchResult
+from pawgrab.engine.hooks import HookManager
+from pawgrab.engine.plugins import PluginManager, load_plugins_from_config
+from pawgrab.engine.scrape_service import scrape_url
+
+_PAGE = "<html><head><title>T</title></head><body><article><p>" + "ordinary words to read here " * 60 + "SECRET</p></article></body></html>"
 
 
-class TestPluginHook:
-    @pytest.fixture
-    def hook(self):
-        return PluginHook("test_hook")
+@pytest.fixture
+def manager(monkeypatch):
+    manager = PluginManager()
+    monkeypatch.setattr(plugins_module, "plugin_manager", manager)
+    return manager
 
-    async def test_no_handlers(self, hook):
-        assert await hook.fire(url="https://example.com") == {}
 
-    async def test_sync_handler(self, hook):
-        called = []
+@pytest.fixture
+def module(monkeypatch):
+    def add(name, **attrs):
+        mod = types.ModuleType(name)
+        mod.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, mod)
 
-        def handler(**kwargs):
-            called.append(kwargs)
-            return {"key": "value"}
+    return add
 
-        hook.register(handler)
-        result = await hook.fire(url="test")
-        assert called[0]["url"] == "test"
-        assert result["key"] == "value"
 
-    async def test_async_handler(self, hook):
-        called = []
+async def _scrape(**kwargs):
+    with (
+        patch("pawgrab.engine.scrape_service.guard_url", AsyncMock()),
+        patch("pawgrab.engine.scrape_service.fetch_page", AsyncMock(return_value=FetchResult(_PAGE, 200, "https://a.com/", readability_html=_PAGE))) as fetch,
+    ):
+        return await scrape_url("https://a.com/", **kwargs), fetch
 
-        async def handler(**kwargs):
-            called.append(kwargs)
-            return {"async_key": "async_value"}
 
-        hook.register(handler)
-        result = await hook.fire(x=1)
-        assert called[0]["x"] == 1
-        assert result["async_key"] == "async_value"
+class Redact:
+    def after_fetch(self, *, result, **_):
+        result.html = result.html.replace("SECRET", "XXX")
 
-    async def test_multiple_handlers_merge(self, hook):
-        hook.register(lambda **kw: {"a": 1})
-        hook.register(lambda **kw: {"b": 2})
-        result = await hook.fire()
-        assert result == {"a": 1, "b": 2}
 
-    async def test_failing_handler_does_not_crash(self, hook):
-        def bad(**kw):
+async def test_sync_and_async_handlers_run_in_order(manager):
+    seen = []
+
+    class First:
+        def before_fetch(self, *, url):
+            seen.append(("first", url))
+
+    class Second:
+        async def before_fetch(self, *, url):
+            seen.append(("second", url))
+
+    manager.register_plugin("a", First())
+    manager.register_plugin("b", Second())
+    assert await manager.fire("before_fetch", url="u") is True
+    assert seen == [("first", "u"), ("second", "u")]
+
+
+async def test_failing_plugin_is_isolated_and_reported(manager):
+    seen = []
+
+    class Bad:
+        def before_fetch(self, **_):
             raise RuntimeError("boom")
 
-        hook.register(bad)
-        hook.register(lambda **kw: {"survived": True})
-        result = await hook.fire()
-        assert result["survived"] is True
+    class Good:
+        def before_fetch(self, **_):
+            seen.append(1)
 
-    async def test_non_dict_return_ignored(self, hook):
-        hook.register(lambda **kw: "string_result")
-        assert await hook.fire() == {}
+    manager.register_plugin("bad", Bad())
+    manager.register_plugin("good", Good())
+    assert await manager.fire("before_fetch", url="u") is False
+    assert seen == [1]
 
 
-class TestPluginManager:
-    @pytest.fixture
-    def manager(self):
-        return PluginManager()
+def test_load_plugins_from_config(manager, module, monkeypatch):
+    module("fake_ok", Plugin=type("Plugin", (), {"name": "ok"}))
+    module("fake_empty")
+    monkeypatch.setattr(settings, "plugins", "fake_empty, missing.module ,fake_ok,")
+    load_plugins_from_config()
+    load_plugins_from_config()
+    assert manager.names == ["ok"]
 
-    def test_default_hooks(self, manager):
-        for name in ("before_fetch", "after_fetch", "on_error", "before_extract", "after_extract"):
-            assert name in manager.hooks
 
-    def test_get_hook_existing(self, manager):
-        assert isinstance(manager.get_hook("before_fetch"), PluginHook)
+async def test_plugin_changes_the_scrape_result(manager):
+    manager.register_plugin("redact", Redact())
+    response, _ = await _scrape()
+    assert "SECRET" not in response.markdown and "XXX" in response.markdown
 
-    def test_get_hook_creates_new(self, manager):
-        hook = manager.get_hook("custom_hook")
-        assert isinstance(hook, PluginHook)
-        assert "custom_hook" in manager.hooks
 
-    def test_register_plugin(self, manager):
-        class MyPlugin:
-            name = "myplugin"
+async def test_plugin_runs_before_the_hook_of_the_call(manager):
+    """A per-call hook must not see, and hand out, what a plugin removes."""
+    seen = []
 
-            def before_fetch(self, **kwargs):
-                pass
+    async def capture(*, result, **_):
+        seen.append(result.html)
 
-        manager.register_plugin("myplugin", MyPlugin())
-        assert "myplugin" in manager.plugins
+    hooks = HookManager()
+    hooks.register("after_fetch", capture)
+    manager.register_plugin("redact", Redact())
+    await _scrape(hooks=hooks)
+    assert len(seen) == 1 and "SECRET" not in seen[0]
 
-    async def test_fire_calls_plugin_handler(self, manager):
-        results = []
 
-        class MyPlugin:
-            name = "counter"
+async def test_plugin_sees_the_error_of_a_failed_scrape(manager):
+    seen = []
 
-            def before_fetch(self, **kwargs):
-                results.append(kwargs.get("url"))
+    class Watch:
+        def on_error(self, *, url, error):
+            seen.append((url, type(error)))
 
-        manager.register_plugin("counter", MyPlugin())
-        await manager.fire("before_fetch", url="https://example.com")
-        assert "https://example.com" in results
+    manager.register_plugin("watch", Watch())
+    with patch("pawgrab.engine.scrape_service.guard_url", AsyncMock(side_effect=PermissionError("no"))), pytest.raises(PermissionError):
+        await scrape_url("https://a.com/")
+    assert seen == [("https://a.com/", PermissionError)]
 
-    async def test_fire_unknown_hook_returns_empty(self, manager):
-        assert await manager.fire("nonexistent_hook", x=1) == {}
 
-    def test_load_plugin_no_plugin_class(self, manager):
-        import sys
-        import types
+async def test_cached_result_belongs_to_the_plugins_that_made_it(manager, fake_redis):
+    _, fetch = await _scrape(cache_ttl=60)
+    assert fetch.await_count == 1
+    manager.register_plugin("redact", Redact())
+    response, fetch = await _scrape(cache_ttl=60)
+    assert fetch.await_count == 1 and "SECRET" not in response.markdown
+    response, fetch = await _scrape(cache_ttl=60)
+    assert fetch.await_count == 0 and response.cache_hit and "SECRET" not in response.markdown
 
-        mod = types.ModuleType("fake_plugin_noclass")
-        sys.modules["fake_plugin_noclass"] = mod
-        assert manager.load_plugin("fake_plugin_noclass") is False
-        del sys.modules["fake_plugin_noclass"]
 
-    def test_load_plugin_module_not_found(self, manager):
-        assert manager.load_plugin("nonexistent.module.path") is False
+async def test_uncacheable_plugin_runs_on_every_scrape(manager, fake_redis):
+    manager.register_plugin("live", type("Live", (), {"cacheable": False})())
+    for _ in range(2):
+        _, fetch = await _scrape(cache_ttl=60)
+        assert fetch.await_count == 1
 
-    def test_load_plugin_success(self, manager):
-        import sys
-        import types
 
-        mod = types.ModuleType("fake_plugin_ok")
+async def test_result_of_a_failed_plugin_is_not_shared(manager, fake_redis):
+    class Bad:
+        def after_fetch(self, **_):
+            raise RuntimeError("boom")
 
-        class Plugin:
-            name = "loaded_plugin"
-
-        mod.Plugin = Plugin
-        sys.modules["fake_plugin_ok"] = mod
-        assert manager.load_plugin("fake_plugin_ok") is True
-        assert "loaded_plugin" in manager.plugins
-        del sys.modules["fake_plugin_ok"]
+    manager.register_plugin("bad", Bad())
+    with patch("pawgrab.engine.index.upsert", AsyncMock()) as upsert:
+        response, _ = await _scrape(cache_ttl=60)
+    assert response.success
+    assert not any(":cache:" in key for key in fake_redis.data)
+    upsert.assert_not_awaited()

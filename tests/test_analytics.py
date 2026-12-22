@@ -57,21 +57,6 @@ def test_timestamps_set(tracker):
     assert usage["last_seen"] >= usage["first_seen"]
 
 
-def test_get_all_usage(tracker):
-    tracker.record_request("alpha", "/scrape")
-    tracker.record_request("beta", "/scrape")
-    all_usage = tracker.get_all_usage()
-    assert len(all_usage) == 2
-    assert {u["client"] for u in all_usage} == {"alpha", "beta"}
-
-
-def test_get_all_usage_sorted(tracker):
-    tracker.record_request("z_client", "/scrape")
-    tracker.record_request("a_client", "/scrape")
-    all_usage = tracker.get_all_usage()
-    assert all_usage[0]["client"] == "a_client"
-
-
 def test_summary_aggregate(tracker):
     tracker.record_request("c1", "/scrape", response_size=100)
     tracker.record_request("c2", "/scrape", response_size=200, is_error=True)
@@ -119,3 +104,14 @@ def test_thread_safety(tracker):
         t.join()
 
     assert tracker.get_usage("shared_client")["total_requests"] == 500
+
+
+def test_endpoint_cardinality_is_bounded(tracker):
+    tracker.record_request("c", "/crawl/0123456789ab")
+    tracker.record_request("c", "/crawl/ba9876543210")
+    assert tracker.get_usage("c")["endpoints"] == {"/crawl/{id}": 2}
+    for i in range(1000):
+        tracker.record_request("c", f"/probe-{i}x")
+    endpoints = tracker.get_usage("c")["endpoints"]
+    assert len(endpoints) <= tracker._MAX_ENDPOINTS + 1
+    assert sum(endpoints.values()) == 1002

@@ -1,25 +1,16 @@
-"""Usage analytics tracking per API key."""
-
 from __future__ import annotations
 
+import re
 import time
 from collections import defaultdict
 from threading import Lock
 
-import structlog
-
-logger = structlog.get_logger()
+_ID_SEGMENT_RE = re.compile(r"/(?:[0-9a-f]{8,}(?:-[0-9a-f]+)*|\d+)(?=[/.]|$)", re.IGNORECASE)
 
 
 class UsageTracker:
-    """Track API usage per client key.
-
-    In-memory only (per-process): stats reset on restart and are not aggregated
-    across workers. Client cardinality is bounded by LRU eviction so a flood of
-    distinct keys can't grow memory without limit.
-    """
-
     _MAX_CLIENTS = 10_000
+    _MAX_ENDPOINTS = 200
 
     def __init__(self):
         self._lock = Lock()
@@ -31,7 +22,7 @@ class UsageTracker:
         self._first_seen: dict[str, float] = {}
 
     def _evict_if_needed(self, incoming: str) -> None:
-        """Drop the least-recently-seen client when over the cardinality cap."""
+        """Make room for a new client by dropping the one seen least recently."""
         if incoming in self._requests or len(self._requests) < self._MAX_CLIENTS:
             return
         oldest = min(self._last_seen, key=self._last_seen.get, default=None)
@@ -41,21 +32,21 @@ class UsageTracker:
             d.pop(oldest, None)
 
     def record_request(self, client_key: str, endpoint: str, response_size: int = 0, is_error: bool = False):
-        """Record an API request."""
         now = time.time()
         with self._lock:
             self._evict_if_needed(client_key)
             self._requests[client_key] += 1
             self._bandwidth[client_key] += response_size
-            self._endpoints[client_key][endpoint] += 1
+            endpoints = self._endpoints[client_key]
+            endpoint = _ID_SEGMENT_RE.sub("/{id}", endpoint)
+            endpoints[endpoint if endpoint in endpoints or len(endpoints) < self._MAX_ENDPOINTS else "other"] += 1
             self._last_seen[client_key] = now
-            if client_key not in self._first_seen:
-                self._first_seen[client_key] = now
+            self._first_seen.setdefault(client_key, now)
             if is_error:
                 self._errors[client_key] += 1
 
     def get_usage(self, client_key: str) -> dict:
-        """Get usage stats for a specific client."""
+        """Usage of one client."""
         with self._lock:
             if client_key not in self._requests:
                 return {"client": client_key, "total_requests": 0}
@@ -70,14 +61,8 @@ class UsageTracker:
                 "error_rate": round(self._errors.get(client_key, 0) / max(self._requests[client_key], 1), 4),
             }
 
-    def get_all_usage(self) -> list[dict]:
-        """Get usage stats for all clients."""
-        with self._lock:
-            clients = sorted(self._requests.keys())
-        return [self.get_usage(c) for c in clients]
-
     def get_summary(self) -> dict:
-        """Get aggregate usage summary."""
+        """Usage of all clients together."""
         with self._lock:
             total_requests = sum(self._requests.values())
             total_bandwidth = sum(self._bandwidth.values())

@@ -1,9 +1,15 @@
-"""Prometheus-compatible metrics collection."""
-
 from __future__ import annotations
 
-from collections import defaultdict
+import asyncio
 from threading import Lock
+
+import structlog
+
+from pawgrab.queue import manager
+
+logger = structlog.get_logger()
+_REDIS_KEY = "pawgrab:metrics"
+_SYNC_INTERVAL_S = 5.0
 
 
 class _Counter:
@@ -39,6 +45,7 @@ class _Histogram:
             for i, bound in enumerate(self._bucket_bounds):
                 if value <= bound:
                     self._buckets[i] += 1
+                    break
 
     @property
     def count(self) -> int:
@@ -48,136 +55,141 @@ class _Histogram:
     def sum(self) -> float:
         return self._sum
 
-    def snapshot(self) -> dict:
+    def values(self) -> dict[str, float]:
         with self._lock:
-            cumulative = 0
-            buckets = {}
-            for i, bound in enumerate(self._bucket_bounds):
-                cumulative += self._buckets[i]
-                buckets[str(bound)] = cumulative
-            buckets["+Inf"] = self._count
-            return {"count": self._count, "sum": round(self._sum, 4), "buckets": buckets}
+            buckets = {f"le:{bound}": n for bound, n in zip(self._bucket_bounds, self._buckets, strict=True)}
+            return {"count": self._count, "sum": self._sum, **buckets}
+
+    def snapshot(self, values: dict[str, float] | None = None) -> dict:
+        """Export the histogram with cumulative buckets.
+
+        @param values dict - totals to export instead of this process's own
+        """
+        values = values or self.values()
+        cumulative = 0
+        buckets = {}
+        for bound in self._bucket_bounds:
+            cumulative += values[f"le:{bound}"]
+            buckets[str(bound)] = cumulative
+        buckets["+Inf"] = values["count"]
+        return {"count": values["count"], "sum": round(values["sum"], 4), "buckets": buckets}
+
+
+_COUNTERS = {
+    "scrape_total": "Total scrape requests",
+    "scrape_success": "Successful scrape requests",
+    "scrape_failed": "Failed scrape requests",
+    "scrape_cached": "Cache-hit scrape requests",
+    "extract_total": "Pages sent to structured extraction",
+    "extract_success": "Pages extracted successfully",
+    "extract_failed": "Pages whose extraction failed",
+    "crawl_total": "Total crawl jobs",
+    "crawl_pages": "Total pages crawled",
+    "batch_total": "Total batch jobs",
+    "search_total": "Total search requests",
+    "fetch_tier_curl": "Fetches served by the curl_cffi tier",
+    "fetch_tier_browser": "Fetches escalated to the stealth browser tier",
+    "fetch_tier_proxy": "Fetches escalated to the proxy browser tier",
+    "agent_total": "Total agent runs",
+    "index_hits": "Content-index cache hits served instead of a live fetch",
+}
+_HISTOGRAMS = {
+    "request_duration": "HTTP request duration",
+    "scrape_duration": "Scrape pipeline duration",
+}
 
 
 class Metrics:
-    """Application-wide metrics singleton."""
-
     def __init__(self):
-        self.scrape_total = _Counter()
-        self.scrape_success = _Counter()
-        self.scrape_failed = _Counter()
-        self.scrape_cached = _Counter()
-        self.extract_total = _Counter()
-        self.extract_success = _Counter()
-        self.extract_failed = _Counter()
-        self.crawl_total = _Counter()
-        self.crawl_pages = _Counter()
-        self.batch_total = _Counter()
-        self.search_total = _Counter()
-        self.captcha_detected = _Counter()
-        self.captcha_solved = _Counter()
-        self.browser_sessions = _Counter()
-        # Fetch-escalation ladder tiers (F7): curl_cffi -> stealth browser -> proxy browser.
-        self.fetch_tier_curl = _Counter()
-        self.fetch_tier_browser = _Counter()
-        self.fetch_tier_proxy = _Counter()
-        self.agent_total = _Counter()
-        self.index_hits = _Counter()
-        self.request_duration = _Histogram()
-        self.scrape_duration = _Histogram()
-        self._domain_success: dict[str, int] = defaultdict(int)
-        self._domain_failure: dict[str, int] = defaultdict(int)
-        self._lock = Lock()
+        for name in _COUNTERS:
+            setattr(self, name, _Counter())
+        for name in _HISTOGRAMS:
+            setattr(self, name, _Histogram())
+        self._sent: dict[str, float] = {}
+        self._shared: dict[str, float] = {}
+        self._task: asyncio.Task | None = None
 
-    def record_domain_success(self, domain: str):
-        with self._lock:
-            self._domain_success[domain] += 1
+    def _local(self) -> dict[str, float]:
+        values = {name: getattr(self, name).value for name in _COUNTERS}
+        for name in _HISTOGRAMS:
+            values.update({f"{name}:{field}": value for field, value in getattr(self, name).values().items()})
+        return values
 
-    def record_domain_failure(self, domain: str):
-        with self._lock:
-            self._domain_failure[domain] += 1
+    def _totals(self) -> dict[str, float]:
+        """The last totals read from Redis plus what this process has not sent yet."""
+        return {name: value - self._sent.get(name, 0) + self._shared.get(name, 0) for name, value in self._local().items()}
 
-    def domain_stats(self) -> dict:
-        with self._lock:
-            domains = set(self._domain_success) | set(self._domain_failure)
-            stats = {}
-            for d in sorted(domains):
-                s = self._domain_success.get(d, 0)
-                f = self._domain_failure.get(d, 0)
-                total = s + f
-                stats[d] = {"success": s, "failed": f, "total": total, "success_rate": round(s / total, 3) if total > 0 else 0}
-            return stats
+    async def sync(self) -> None:
+        """Add this process's new counts to the totals in Redis and read the totals back."""
+        local = self._local()
+        redis = await manager.get_redis()
+        async with redis.pipeline(transaction=True) as pipe:
+            for name, value in local.items():
+                added = value - self._sent.get(name, 0)
+                if added:
+                    pipe.hincrbyfloat(_REDIS_KEY, name, added)
+            pipe.hgetall(_REDIS_KEY)
+            shared = (await pipe.execute())[-1]
+        self._sent = local
+        self._shared = {name: float(value) if name.endswith(":sum") else int(float(value)) for name, value in shared.items()}
+
+    async def sync_forever(self) -> None:
+        """Sync with Redis at an interval until cancelled."""
+        while True:
+            try:
+                await self.sync()
+            except Exception as exc:
+                logger.debug("metrics_sync_failed", error=str(exc))
+            await asyncio.sleep(_SYNC_INTERVAL_S)
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self.sync_forever())
+
+    async def stop(self) -> None:
+        """End the background sync and send what is left."""
+        if self._task:
+            self._task.cancel()
+            await asyncio.wait({self._task})
+            self._task = None
+        try:
+            await self.sync()
+        except Exception as exc:
+            logger.debug("metrics_sync_failed", error=str(exc))
+
+    def _histogram(self, name: str, totals: dict[str, float]) -> dict:
+        prefix = f"{name}:"
+        return getattr(self, name).snapshot({k.removeprefix(prefix): v for k, v in totals.items() if k.startswith(prefix)})
 
     def to_prometheus(self) -> str:
         """Export metrics in Prometheus text exposition format."""
+        totals = self._totals()
         lines = []
-
-        def _counter(name: str, help_text: str, value: int):
-            lines.append(f"# HELP {name} {help_text}")
-            lines.append(f"# TYPE {name} counter")
-            lines.append(f"{name} {value}")
-
-        def _histogram(name: str, help_text: str, hist: _Histogram):
-            snap = hist.snapshot()
-            lines.append(f"# HELP {name} {help_text}")
-            lines.append(f"# TYPE {name} histogram")
-            for bound, count in snap["buckets"].items():
-                lines.append(f'{name}_bucket{{le="{bound}"}} {count}')
-            lines.append(f"{name}_sum {snap['sum']}")
-            lines.append(f"{name}_count {snap['count']}")
-
-        _counter("pawgrab_scrape_total", "Total scrape requests", self.scrape_total.value)
-        _counter("pawgrab_scrape_success", "Successful scrape requests", self.scrape_success.value)
-        _counter("pawgrab_scrape_failed", "Failed scrape requests", self.scrape_failed.value)
-        _counter("pawgrab_scrape_cached", "Cache-hit scrape requests", self.scrape_cached.value)
-        _counter("pawgrab_extract_total", "Total extract requests", self.extract_total.value)
-        _counter("pawgrab_extract_success", "Successful extract requests", self.extract_success.value)
-        _counter("pawgrab_extract_failed", "Failed extract requests", self.extract_failed.value)
-        _counter("pawgrab_crawl_total", "Total crawl jobs", self.crawl_total.value)
-        _counter("pawgrab_crawl_pages", "Total pages crawled", self.crawl_pages.value)
-        _counter("pawgrab_batch_total", "Total batch jobs", self.batch_total.value)
-        _counter("pawgrab_search_total", "Total search requests", self.search_total.value)
-        _counter("pawgrab_captcha_detected", "CAPTCHAs detected", self.captcha_detected.value)
-        _counter("pawgrab_captcha_solved", "CAPTCHAs solved", self.captcha_solved.value)
-        _counter("pawgrab_browser_sessions", "Browser sessions opened", self.browser_sessions.value)
-        _counter("pawgrab_fetch_tier_curl", "Fetches served by the curl_cffi tier", self.fetch_tier_curl.value)
-        _counter("pawgrab_fetch_tier_browser", "Fetches escalated to the stealth browser tier", self.fetch_tier_browser.value)
-        _counter("pawgrab_fetch_tier_proxy", "Fetches escalated to the proxy browser tier", self.fetch_tier_proxy.value)
-        _counter("pawgrab_agent_total", "Total agent runs", self.agent_total.value)
-        _counter("pawgrab_index_hits", "Content-index cache hits served instead of a live fetch", self.index_hits.value)
-        _histogram("pawgrab_request_duration_seconds", "HTTP request duration", self.request_duration)
-        _histogram("pawgrab_scrape_duration_seconds", "Scrape pipeline duration", self.scrape_duration)
+        for name, help_text in _COUNTERS.items():
+            lines += [f"# HELP pawgrab_{name} {help_text}", f"# TYPE pawgrab_{name} counter", f"pawgrab_{name} {totals[name]}"]
+        for name, help_text in _HISTOGRAMS.items():
+            metric, snap = f"pawgrab_{name}_seconds", self._histogram(name, totals)
+            lines += [f"# HELP {metric} {help_text}", f"# TYPE {metric} histogram"]
+            lines += [f'{metric}_bucket{{le="{bound}"}} {count}' for bound, count in snap["buckets"].items()]
+            lines += [f"{metric}_sum {snap['sum']}", f"{metric}_count {snap['count']}"]
         return "\n".join(lines) + "\n"
 
     def to_dict(self) -> dict:
         """Export metrics as a JSON-friendly dict."""
+        totals = self._totals()
+
+        def group(prefix: str, *names: str) -> dict:
+            return {name: totals[f"{prefix}_{name}"] for name in names}
+
         return {
-            "scrape": {
-                "total": self.scrape_total.value,
-                "success": self.scrape_success.value,
-                "failed": self.scrape_failed.value,
-                "cached": self.scrape_cached.value,
-            },
-            "extract": {
-                "total": self.extract_total.value,
-                "success": self.extract_success.value,
-                "failed": self.extract_failed.value,
-            },
-            "crawl": {"total": self.crawl_total.value, "pages": self.crawl_pages.value},
-            "batch": {"total": self.batch_total.value},
-            "search": {"total": self.search_total.value},
-            "captcha": {"detected": self.captcha_detected.value, "solved": self.captcha_solved.value},
-            "browser_sessions": self.browser_sessions.value,
-            "fetch_tiers": {
-                "curl": self.fetch_tier_curl.value,
-                "browser": self.fetch_tier_browser.value,
-                "proxy": self.fetch_tier_proxy.value,
-            },
-            "agent": {"total": self.agent_total.value},
-            "index": {"hits": self.index_hits.value},
-            "request_duration": self.request_duration.snapshot(),
-            "scrape_duration": self.scrape_duration.snapshot(),
-            "domains": self.domain_stats(),
+            "scrape": group("scrape", "total", "success", "failed", "cached"),
+            "extract": group("extract", "total", "success", "failed"),
+            "crawl": group("crawl", "total", "pages"),
+            "batch": group("batch", "total"),
+            "search": group("search", "total"),
+            "fetch_tiers": group("fetch_tier", "curl", "browser", "proxy"),
+            "agent": group("agent", "total"),
+            "index": group("index", "hits"),
+            **{name: self._histogram(name, totals) for name in _HISTOGRAMS},
         }
 
 

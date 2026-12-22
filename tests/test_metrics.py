@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 
 from pawgrab.engine.metrics import Metrics, _Counter, _Histogram
@@ -16,8 +18,6 @@ class TestCounter:
         assert c.value == 16
 
     def test_thread_safe_concurrent_increments(self):
-        import threading
-
         c = _Counter()
 
         def worker():
@@ -60,8 +60,8 @@ class TestHistogram:
         h.observe(1.5)
         snap = h.snapshot()
         assert snap["buckets"]["0.5"] == 1
-        assert snap["buckets"]["1.0"] == 3
-        assert snap["buckets"]["2.0"] == 6
+        assert snap["buckets"]["1.0"] == 2
+        assert snap["buckets"]["2.0"] == 3
         assert snap["buckets"]["+Inf"] == 3
 
     def test_snapshot_sum_rounded(self):
@@ -81,16 +81,6 @@ class TestMetrics:
         assert m.extract_total.value == 0
         assert m.crawl_total.value == 0
 
-    def test_domain_success_and_failure(self, m):
-        m.record_domain_success("example.com")
-        m.record_domain_success("example.com")
-        m.record_domain_failure("example.com")
-        stats = m.domain_stats()["example.com"]
-        assert stats["success"] == 2
-        assert stats["failed"] == 1
-        assert stats["total"] == 3
-        assert round(stats["success_rate"], 3) == round(2 / 3, 3)
-
     def test_to_prometheus_format(self, m):
         m.scrape_total.inc(3)
         output = m.to_prometheus()
@@ -107,10 +97,44 @@ class TestMetrics:
         assert d["scrape"]["total"] == 5
         assert d["scrape"]["success"] == 4
         assert "request_duration" in d
-        assert "domains" in d
 
     def test_to_dict_histogram_snapshot(self, m):
         m.scrape_duration.observe(1.5)
         d = m.to_dict()
         assert d["scrape_duration"]["count"] == 1
         assert d["scrape_duration"]["sum"] == 1.5
+
+
+class TestSharedTotals:
+    async def test_worker_counts_reach_the_api_process(self, fake_redis):
+        api, worker = Metrics(), Metrics()
+        worker.scrape_total.inc(3)
+        worker.scrape_duration.observe(0.2)
+        await worker.sync()
+        api.scrape_total.inc()
+        await api.sync()
+        api.scrape_total.inc()
+        assert api.to_dict()["scrape"]["total"] == 5
+        assert api.to_dict()["scrape_duration"]["buckets"]["0.25"] == 1
+        assert "pawgrab_scrape_total 5\n" in api.to_prometheus()
+
+    async def test_counts_are_sent_once(self, fake_redis):
+        m = Metrics()
+        m.crawl_pages.inc(2)
+        await m.sync()
+        await m.sync()
+        assert m.to_dict()["crawl"]["pages"] == 2
+
+    async def test_redis_outage_keeps_and_later_sends_the_counts(self, fake_redis, monkeypatch):
+        m = Metrics()
+        m.batch_total.inc()
+        with monkeypatch.context() as down:
+            down.setattr("pawgrab.queue.manager.get_redis", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+            with pytest.raises(ConnectionError):
+                await m.sync()
+        assert m.to_dict()["batch"]["total"] == 1
+        await m.sync()
+        assert Metrics().to_dict()["batch"]["total"] == 0
+        other = Metrics()
+        await other.sync()
+        assert other.to_dict()["batch"]["total"] == 1
