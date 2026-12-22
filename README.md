@@ -62,15 +62,15 @@ End-to-end scraping, median of 5 runs, [books.toscrape.com](https://books.toscra
 
 ### Extraction quality
 
-Main-content extraction (word-F1 against hand-written ground truth), reproducible via `python -m benchmarks.compare` and `benchmarks/external/wcxb_runner.py`.
+Main-content extraction (word-F1 against hand-written ground truth), reproducible via `python -m benchmarks.compare` and `benchmarks/external/wcxb_runner.py`. WCXB scores for other tools are the ones it publishes.
 
 | benchmark | pawgrab | trafilatura | readability | goose3 |
 |---|---:|---:|---:|---:|
-| local dataset (6 cases) | **1.000** | 0.996 | 0.993 | 0.983 |
-| WCXB dev (1,476 pages, 7 page types) | **0.832** | 0.777 | - | - |
-| WCXB held-out test (505 pages) | **0.860** | - | - | - |
+| local dataset (5 cases) | **1.000** | 0.996 | 0.996 | 0.983 |
+| WCXB dev (1,497 pages, 7 page types) | **0.849** | 0.791 | 0.675 | 0.652 |
+| WCXB held-out test (511 pages) | **0.878** | 0.833 | 0.726 | - |
 
-WCXB per-type (dev split): article 0.932 · documentation 0.915 · service 0.796 · listing 0.703 · collection 0.622 · forum 0.656 · product 0.596.
+WCXB per-type (dev split): article 0.936 · documentation 0.925 · service 0.822 · forum 0.749 · listing 0.680 · collection 0.671 · product 0.662.
 
 ## Install
 

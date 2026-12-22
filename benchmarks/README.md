@@ -1,6 +1,6 @@
 # Extraction benchmark
 
-A reproducible benchmark for pawgrab's **content-extraction quality** — how well
+A reproducible benchmark for pawgrab's **content-extraction quality**: how well
 `extract_content` isolates the main article prose from boilerplate (nav bars,
 sidebars, cookie banners, share widgets, footers).
 
@@ -10,8 +10,8 @@ sidebars, cookie banners, share widgets, footers).
 
 ## What it measures
 
-For every case the harness runs the same path the CLI and API use —
-`extract_content(html) → convert(..., TEXT)` — and compares the output against a
+For every case the harness runs the same path the CLI and API use,
+`extract_content(html) → convert(..., TEXT)`, and compares the output against a
 hand-written ground-truth main content using a bag-of-tokens
 **precision / recall / F1**:
 
@@ -78,7 +78,7 @@ Latest results (`--repeat 5`, this dataset):
 |----------------|--------:|-------:|-------:|
 | pawgrab        |   1.000 |  1.000 |   30.9 |
 | trafilatura    |   0.996 |  0.978 |   11.4 |
-| readability    |   0.993 |  0.964 |    8.9 |
+| readability    |   0.996 |  0.981 |    8.9 |
 | goose3         |   0.983 |  0.955 |   27.6 |
 | scrapy(parsel) |   0.876 |  0.775 |    3.3 |
 | bs4(raw)       |   0.859 |  0.759 |    4.4 |
