@@ -1,32 +1,31 @@
-"""Content index ("Alexandria-lite", F4): a write-through cache of scraped pages.
-
-Every successful scrape / crawl page / agent fetch upserts its markdown here. A
-later search can be answered from the index (ranked lexically, reusing
-``engine.ranking``) without re-fetching. Unchanged pages are skipped via a content
-hash, reusing the same hashing idea as change-tracking (``engine.diff``).
-
-Backed by Redis by default; degrades to a process-local dict when Redis is absent
-so it never blocks a scrape (and so tests run without Redis).
-"""
-
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import re
 import time
+from collections import Counter
+from collections.abc import AsyncIterator
 from urllib.parse import urlsplit
 
-import orjson
 import structlog
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from pawgrab.config import settings
-from pawgrab.engine.ranking import rank_documents
+from pawgrab.engine.ranking import bm25_from_counts
+from pawgrab.utils.text import term_pattern, tokenize
 
 logger = structlog.get_logger()
 
+_UNREACHABLE = (RedisConnectionError, RedisTimeoutError, OSError)
 _PREFIX = "pawgrab:index:"
-_KEYSET = "pawgrab:index:__keys__"
+_KEYSET = f"{_PREFIX}__keys__"
 
-# Process-local fallback store: {key: entry_dict}. Only used when Redis is down.
+_READ_BATCH = 50
+_EVICT_SAMPLE = 20
+_LOCAL_MAX = 500
+
 _local: dict[str, dict] = {}
 
 
@@ -48,8 +47,12 @@ async def _redis():
 
 
 async def upsert(url: str, markdown: str, title: str = "") -> bool:
-    """Index (or refresh) a page. Returns True if written, False if unchanged/skipped."""
+    """Index or refresh a page.
+    @return bool - whether new content was written
+    """
     if not settings.index_enabled or not markdown or not markdown.strip():
+        return False
+    if "@" in urlsplit(url).netloc:
         return False
     content_hash = hashlib.sha256(markdown.encode()).hexdigest()[:16]
     entry = {
@@ -64,57 +67,96 @@ async def upsert(url: str, markdown: str, title: str = "") -> bool:
     key = _key(url)
     redis = await _redis()
     if redis is None:
-        prev = _local.get(key)
-        if prev and prev.get("markdown_hash") == content_hash:
-            return False
-        if len(_local) >= settings.index_max_entries and key not in _local:
-            _local.pop(next(iter(_local)), None)
-        _local[key] = entry
-        return True
-
+        return _local_upsert(key, entry)
     try:
-        prev_hash = await redis.hget(key, "markdown_hash")
-        if prev_hash == content_hash:
-            await redis.expire(key, settings.index_ttl or 0) if settings.index_ttl else None
-            return False
-        await redis.hset(key, mapping={k: (orjson.dumps(v).decode() if isinstance(v, (dict, list)) else str(v)) for k, v in entry.items()})
+        unchanged = await redis.hget(key, "markdown_hash") == content_hash
+        fields = {"fetched_at": entry["fetched_at"]} if unchanged else entry
+        await redis.hset(key, mapping={k: str(v) for k, v in fields.items()})
         if settings.index_ttl:
             await redis.expire(key, settings.index_ttl)
-        await redis.sadd(_KEYSET, key)
-        return True
+        if not unchanged:
+            await redis.sadd(_KEYSET, key)
+            await _evict(redis)
+        return not unchanged
+    except _UNREACHABLE as exc:
+        logger.debug("index_redis_unreachable", error=str(exc))
+        return _local_upsert(key, entry)
     except Exception as exc:
         logger.warning("index_upsert_failed", url=url, error=str(exc))
         return False
 
 
-async def _all_entries() -> list[dict]:
+def _local_upsert(key: str, entry: dict) -> bool:
+    prev = _local.get(key)
+    if prev and prev.get("markdown_hash") == entry["markdown_hash"]:
+        prev["fetched_at"] = entry["fetched_at"]
+        return False
+    while len(_local) >= min(settings.index_max_entries, _LOCAL_MAX) and key not in _local:
+        _local.pop(next(iter(_local)))
+    _local[key] = entry
+    return True
+
+
+async def _evict(redis) -> None:
+    """Hold the index at its cap by dropping expired pointers, else the oldest of a random sample."""
+    excess = int(await redis.scard(_KEYSET)) - settings.index_max_entries
+    if excess <= 0:
+        return
+    sample = await redis.srandmember(_KEYSET, _EVICT_SAMPLE)
+    ages = [(int(await redis.hget(key, "fetched_at") or 0), key) for key in sample]
+    stale = [key for age, key in sorted(ages) if not age]
+    drop = stale or [key for _, key in sorted(ages)[: min(excess, _EVICT_SAMPLE // 2)]]
+    await redis.delete(*drop)
+    await redis.srem(_KEYSET, *drop)
+
+
+async def _scan(*fields: str) -> AsyncIterator[list[dict]]:
+    """Yield *fields* of every entry, a batch at a time."""
     redis = await _redis()
     if redis is None:
-        return list(_local.values())
+        yield list(_local.values())
+        return
     try:
-        keys = await redis.smembers(_KEYSET)
-        entries: list[dict] = []
-        for key in keys:
-            data = await redis.hgetall(key)
-            if not data:
-                await redis.srem(_KEYSET, key)  # expired — prune the pointer
-                continue
-            entries.append(data)
-        return entries
+        keys = list(await redis.smembers(_KEYSET))
+        for start in range(0, len(keys), _READ_BATCH):
+            batch = keys[start : start + _READ_BATCH]
+            pipe = redis.pipeline(transaction=False)
+            for key in batch:
+                pipe.hmget(key, *fields)
+            rows = await pipe.execute()
+            expired = [key for key, row in zip(batch, rows, strict=True) if row[0] is None]
+            if expired:
+                await redis.srem(_KEYSET, *expired)
+            yield [dict(zip(fields, row, strict=True)) for row in rows if row[0] is not None]
+    except _UNREACHABLE:
+        yield list(_local.values())
     except Exception as exc:
         logger.warning("index_scan_failed", error=str(exc))
-        return []
+
+
+def _term_counts(pattern: re.Pattern[str], pages: list[str]) -> list[Counter[str]]:
+    return [Counter(pattern.findall(page.lower())) for page in pages]
 
 
 async def search(query: str, k: int = 10, include_content: bool = False) -> list[dict]:
-    """Return up to k cached entries ranked by lexical relevance to the query."""
-    entries = await _all_entries()
-    if not entries:
+    """Return up to *k* entries ranked by lexical relevance to the query."""
+    terms = set(tokenize(query))
+    if not terms:
         return []
-    ranked = rank_documents(query, entries, text_key="markdown", id_key="url")
+    urls: list[str] = []
+    counts: list[Counter[str]] = []
+    pattern = term_pattern(terms)
+    lengths: list[int] = []
+    async for batch in _scan("url", "markdown"):
+        pages = [entry["markdown"] or "" for entry in batch]
+        urls += [entry["url"] for entry in batch]
+        lengths += map(len, pages)
+        counts += await asyncio.to_thread(_term_counts, pattern, pages)
+    scores = bm25_from_counts(terms, counts, lengths)
     hits: list[dict] = []
-    for entry, score in ranked[:k]:
-        if score <= 0:
+    for url, score in sorted(zip(urls, scores, strict=True), key=lambda pair: pair[1], reverse=True)[:k]:
+        entry = await get(url) if score > 0 else None
+        if entry is None:
             continue
         hit = {
             "url": entry.get("url", ""),
@@ -131,46 +173,50 @@ async def search(query: str, k: int = 10, include_content: bool = False) -> list
 
 
 async def get(url: str) -> dict | None:
-    """Return a single cached entry by URL, or None."""
     key = _key(url)
     redis = await _redis()
     if redis is None:
         return _local.get(key)
     try:
-        data = await redis.hgetall(key)
-        return data or None
+        return await redis.hgetall(key) or None
+    except _UNREACHABLE:
+        return _local.get(key)
     except Exception:
         return None
 
 
 async def stats() -> dict:
     redis = await _redis()
-    store = "redis"
+    in_memory = {"enabled": settings.index_enabled, "entries": len(_local), "store": "memory"}
     if redis is None:
-        return {"enabled": settings.index_enabled, "entries": len(_local), "store": "memory"}
+        return in_memory
     try:
         count = await redis.scard(_KEYSET)
+    except _UNREACHABLE:
+        return in_memory
     except Exception:
         count = 0
-    return {"enabled": settings.index_enabled, "entries": int(count or 0), "store": store}
+    return {"enabled": settings.index_enabled, "entries": int(count or 0), "store": "redis"}
 
 
 async def delete_domain(domain: str) -> int:
-    """Drop every indexed entry for a domain. Returns the number removed."""
+    """Drop every indexed entry for a domain.
+    @return int - entries removed
+    """
     domain = domain.lower().removeprefix("www.")
-    entries = await _all_entries()
+    entries = [entry async for batch in _scan("url", "domain") for entry in batch]
     removed = 0
     redis = await _redis()
     for entry in entries:
         if entry.get("domain") == domain or _domain(entry.get("url", "")) == domain:
             key = _key(entry.get("url", ""))
-            if redis is None:
-                _local.pop(key, None)
-            else:
+            gone = _local.pop(key, None) is not None
+            if redis is not None:
                 try:
                     await redis.delete(key)
                     await redis.srem(_KEYSET, key)
-                except Exception:
-                    continue
-            removed += 1
+                    gone = True
+                except Exception as exc:
+                    logger.debug("index_delete_failed", error=str(exc))
+            removed += gone
     return removed

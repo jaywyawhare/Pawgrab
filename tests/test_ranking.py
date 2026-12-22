@@ -1,8 +1,6 @@
-"""Tests for engine.ranking (F2)."""
-
 from unittest.mock import AsyncMock, patch
 
-from pawgrab.engine.ranking import cosine, rank_documents, rank_urls, url_to_text
+from pawgrab.engine.ranking import cosine, rank_urls, url_to_text
 
 
 def test_url_to_text_extracts_slugs():
@@ -22,22 +20,12 @@ def test_rank_urls_orders_by_relevance():
     top = [u for u, _ in ranked[:2]]
     assert "https://example.com/pricing/enterprise-plan" in top
     assert "https://example.com/pricing" in top
-    # scores are descending
     scores = [s for _, s in ranked]
     assert scores == sorted(scores, reverse=True)
 
 
 def test_rank_urls_empty():
     assert rank_urls("x", []) == []
-
-
-def test_rank_documents_by_text():
-    docs = [
-        {"url": "a", "text": "the quick brown fox"},
-        {"url": "b", "text": "pricing tiers and monthly cost breakdown"},
-    ]
-    ranked = rank_documents("monthly pricing cost", docs)
-    assert ranked[0][0]["url"] == "b"
 
 
 def test_cosine():

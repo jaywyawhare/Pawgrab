@@ -1,23 +1,21 @@
-"""Tests for change tracking / content monitoring."""
-
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pawgrab.engine.diff import _content_cache, compare_content, store_content
+from pawgrab.engine.diff import _content_cache, _content_hash, compare_content, store_content
 from pawgrab.models.monitor import ChangeType, ContentDiff
+from pawgrab.models.scrape import ScrapeRequest
+from pawgrab.utils.text import word_count as _word_count
 
 
 @pytest.fixture(autouse=True)
 def clear_cache():
-    """Clear the content cache between tests."""
     _content_cache.clear()
     yield
     _content_cache.clear()
 
 
 def test_first_scrape_is_added():
-    """First time scraping a URL should report ADDED."""
     diff = compare_content("https://example.com", "Hello World")
     assert diff.change_type == ChangeType.ADDED
     assert diff.previous_hash is None
@@ -26,12 +24,8 @@ def test_first_scrape_is_added():
 
 
 def test_unchanged_content():
-    """Same content should report UNCHANGED."""
     url = "https://example.com"
     text = "Hello World"
-
-    from pawgrab.engine.diff import _content_hash
-    from pawgrab.utils.text import word_count as _word_count
 
     _content_cache[url] = {
         "hash": _content_hash(text),
@@ -44,12 +38,9 @@ def test_unchanged_content():
 
 
 def test_modified_content():
-    """Changed content should report MODIFIED with diff summary."""
     url = "https://example.com"
     old_text = "Hello World"
     new_text = "Hello New World"
-    from pawgrab.engine.diff import _content_hash
-    from pawgrab.utils.text import word_count as _word_count
 
     _content_cache[url] = {
         "hash": _content_hash(old_text),
@@ -66,7 +57,6 @@ def test_modified_content():
 
 
 async def test_store_content_populates_cache():
-    """store_content should update the in-memory cache."""
     url = "https://store-test.com"
     with patch("pawgrab.queue.manager.get_redis", new_callable=AsyncMock) as mock_redis:
         redis = AsyncMock()
@@ -77,7 +67,6 @@ async def test_store_content_populates_cache():
 
 
 async def test_store_then_compare():
-    """Full cycle: store content, then compare returns UNCHANGED."""
     url = "https://cycle-test.com"
     text = "cycle test content"
     with patch("pawgrab.queue.manager.get_redis", new_callable=AsyncMock) as mock_redis:
@@ -89,7 +78,6 @@ async def test_store_then_compare():
 
 
 def test_content_diff_model():
-    """ContentDiff model validation."""
     diff = ContentDiff(
         change_type=ChangeType.MODIFIED,
         previous_hash="abc",
@@ -103,9 +91,6 @@ def test_content_diff_model():
 
 
 async def test_scrape_request_monitor_fields():
-    """ScrapeRequest model accepts monitor fields."""
-    from pawgrab.models.scrape import ScrapeRequest
-
     req = ScrapeRequest(
         url="https://example.com",
         monitor=True,
