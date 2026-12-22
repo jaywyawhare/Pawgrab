@@ -1,5 +1,3 @@
-"""Tests for the MCP HTTP client behind the Pawgrab MCP tools."""
-
 import httpx
 import pytest
 
@@ -20,8 +18,6 @@ class _FakeResponse:
 
 
 class _FakeClient:
-    """Stand-in for httpx.AsyncClient that records the last request."""
-
     calls: list[dict] = []
     response: _FakeResponse = _FakeResponse()
     raise_exc: Exception | None = None
@@ -72,7 +68,7 @@ async def test_crawl_and_status_paths():
     _FakeClient.response = _FakeResponse(200, {"status": "completed"})
     await client.crawl_status("abc")
     assert _FakeClient.calls[-1]["method"] == "GET"
-    assert _FakeClient.calls[-1]["url"] == "http://localhost:8000/crawl/abc"
+    assert _FakeClient.calls[-1]["url"] == "http://localhost:8000/crawl/abc?page=1&limit=50"
 
 
 async def test_agent_forwards_prompt_schema_effort():
@@ -143,3 +139,10 @@ async def test_server_registers_all_tools():
         "crawl",
         "crawl_status",
     }
+
+
+async def test_crawl_status_pages_and_escapes_the_job_id():
+    await client.crawl_status("abc", page=3, limit=20)
+    assert _FakeClient.calls[-1]["url"] == "http://localhost:8000/crawl/abc?page=3&limit=20"
+    await client.crawl_status("../usage")
+    assert _FakeClient.calls[-1]["url"] == "http://localhost:8000/crawl/..%2Fusage?page=1&limit=50"

@@ -1,13 +1,7 @@
-"""HTTP client calls behind the MCP tools.
-
-Each function targets a running Pawgrab API (``settings.mcp_api_url``) and
-returns the parsed JSON envelope, mapping transport/HTTP errors to a plain
-``{"error": ...}`` dict so an agent always gets a structured result.
-"""
-
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -23,12 +17,11 @@ def _headers() -> dict[str, str]:
     return headers
 
 
-def _base_url() -> str:
-    return settings.mcp_api_url.rstrip("/")
-
-
 async def _request(method: str, path: str, *, json: dict | None = None) -> dict[str, Any]:
-    url = f"{_base_url()}{path}"
+    """Call the API, returning an error dict instead of raising; null fields of the body are left out."""
+    if json is not None:
+        json = {k: v for k, v in json.items() if v is not None}
+    url = f"{settings.mcp_api_url.rstrip('/')}{path}"
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             resp = await client.request(method, url, json=json, headers=_headers())
@@ -49,13 +42,8 @@ async def scrape(
     wait_for_js: bool | None = None,
     timeout: int = 30000,
 ) -> dict[str, Any]:
-    """Scrape a single URL and return clean markdown/html/text/json."""
-    payload: dict[str, Any] = {"url": url, "timeout": timeout}
-    if formats:
-        payload["formats"] = formats
-    if wait_for_js is not None:
-        payload["wait_for_js"] = wait_for_js
-    return await _request("POST", "/scrape", json=payload)
+    """Scrape a single URL and return clean markdown, html, text, or json."""
+    return await _request("POST", "/scrape", json={"url": url, "timeout": timeout, "formats": formats or None, "wait_for_js": wait_for_js})
 
 
 async def parse(
@@ -63,13 +51,8 @@ async def parse(
     formats: list[str] | None = None,
     css_selector: str | None = None,
 ) -> dict[str, Any]:
-    """Run raw HTML through the extraction pipeline without fetching."""
-    payload: dict[str, Any] = {"html": html}
-    if formats:
-        payload["formats"] = formats
-    if css_selector:
-        payload["css_selector"] = css_selector
-    return await _request("POST", "/parse", json=payload)
+    """Convert raw HTML to clean output formats without fetching it."""
+    return await _request("POST", "/parse", json={"html": html, "formats": formats or None, "css_selector": css_selector or None})
 
 
 async def agent(
@@ -78,17 +61,12 @@ async def agent(
     schema: dict[str, Any] | None = None,
     effort: str = "medium",
 ) -> dict[str, Any]:
-    """Run the agentic extractor: navigate pages to satisfy a prompt/schema."""
-    payload: dict[str, Any] = {"prompt": prompt, "effort": effort}
-    if urls:
-        payload["urls"] = urls
-    if schema:
-        payload["schema"] = schema
-    return await _request("POST", "/agent", json=payload)
+    """Run the agentic extractor: navigate pages to satisfy a prompt and optional JSON schema."""
+    return await _request("POST", "/agent", json={"prompt": prompt, "effort": effort, "urls": urls or None, "schema": schema or None})
 
 
 async def index_search(query: str, k: int = 10) -> dict[str, Any]:
-    """Search the local content index of already-scraped pages (no live fetch)."""
+    """Search the local index of already-scraped pages without a live fetch."""
     return await _request("POST", "/index/search", json={"query": query, "k": k})
 
 
@@ -98,22 +76,16 @@ async def search(
     exclude_domains: list[str] | None = None,
 ) -> dict[str, Any]:
     """Search the web and scrape each result."""
-    payload: dict[str, Any] = {"query": query, "num_results": num_results}
-    if exclude_domains:
-        payload["exclude_domains"] = exclude_domains
-    return await _request("POST", "/search", json=payload)
+    return await _request("POST", "/search", json={"query": query, "num_results": num_results, "exclude_domains": exclude_domains or None})
 
 
 async def map_site(url: str, limit: int = 100, search: str | None = None) -> dict[str, Any]:
-    """Discover URLs for a site via its sitemap or a shallow crawl, optionally ranked by relevance."""
-    payload: dict[str, Any] = {"url": url, "limit": limit}
-    if search:
-        payload["search"] = search
-    return await _request("POST", "/map", json=payload)
+    """Discover URLs for a site via its sitemap or a shallow crawl, optionally ranked by a query."""
+    return await _request("POST", "/map", json={"url": url, "limit": limit, "search": search or None})
 
 
 async def crawl(url: str, max_pages: int = 10, max_depth: int = 2) -> dict[str, Any]:
-    """Start an async crawl job. Returns a job id to poll with crawl_status."""
+    """Start an async crawl job; returns a job id to poll with crawl_status."""
     return await _request(
         "POST",
         "/crawl",
@@ -121,6 +93,6 @@ async def crawl(url: str, max_pages: int = 10, max_depth: int = 2) -> dict[str, 
     )
 
 
-async def crawl_status(job_id: str) -> dict[str, Any]:
-    """Get the status and results of a crawl job."""
-    return await _request("GET", f"/crawl/{job_id}")
+async def crawl_status(job_id: str, page: int = 1, limit: int = 50) -> dict[str, Any]:
+    """Get the status of a crawl job and one page of its results; fetch the next page while has_next is true."""
+    return await _request("GET", f"/crawl/{quote(job_id, safe='')}?page={page}&limit={limit}")
