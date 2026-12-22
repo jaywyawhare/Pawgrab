@@ -1,49 +1,50 @@
-"""Tests for browser pool fingerprint evasion."""
+import asyncio
+import re
+import time
+from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+import pawgrab.engine.browser as browser_mod
+from pawgrab.config import settings
 from pawgrab.engine.browser import (
     _HARMFUL_DEFAULT_ARGS,
     _STEALTH_CHROMIUM_ARGS,
+    BrowserPool,
     _build_evasion_script,
     _detect_cloudflare,
+    _redact_endpoint,
     _strip_section,
 )
 from pawgrab.engine.fingerprint import build_profile
+from pawgrab.engine.geoip import ProxyGeo
 
 
-def test_build_evasion_script_contains_webgl_spoof():
-    script = _build_evasion_script()
-    assert "UNMASKED_VENDOR_WEBGL" in script
-    assert "UNMASKED_RENDERER_WEBGL" in script
-    assert "Apple Inc." in script
-
-
-def test_build_evasion_script_contains_navigator_spoofs():
-    script = _build_evasion_script()
-    assert "Apple Computer, Inc." in script
-    assert "navigator" in script
-    assert "vendor" in script
-    assert "deviceMemory" in script
-    assert "hardwareConcurrency" in script
-    assert "maxTouchPoints" in script
-
-
-def test_build_evasion_script_contains_canvas_noise_firefox():
-    """Canvas noise JS is kept for firefox (native flags unavailable)."""
-    script = _build_evasion_script(browser_type="firefox")
-    assert "getImageData" in script
-    assert "noiseR" in script
+@pytest.mark.parametrize(
+    "browser_type,snippets",
+    [
+        pytest.param("chromium", ["UNMASKED_VENDOR_WEBGL", "UNMASKED_RENDERER_WEBGL", "Apple Inc."], id="contains_webgl_spoof"),
+        pytest.param("chromium", ["Apple Computer, Inc.", "navigator", "vendor", "deviceMemory", "hardwareConcurrency", "maxTouchPoints"], id="contains_navigator_spoofs"),
+        pytest.param("firefox", ["getImageData", "noiseR"], id="contains_canvas_noise_firefox"),
+        pytest.param("chromium", ["window.chrome", "webdriver"], id="removes_chrome_markers"),
+        pytest.param("chromium", ["plugins", "PDF Viewer", "mimeTypes"], id="has_plugins_spoof"),
+        pytest.param("firefox", ["RTCPeerConnection", "iceServers"], id="has_webrtc_block_firefox"),
+        pytest.param("chromium", ["AudioContext", "getFloatFrequencyData"], id="has_audio_context_spoof"),
+        pytest.param("chromium", ["getBattery"], id="removes_battery_api"),
+        pytest.param("chromium", ["bluetooth"], id="removes_bluetooth"),
+        pytest.param("chromium", ["speechSynthesis"], id="has_speech_synthesis"),
+        pytest.param("firefox", ["noiseR", "noiseG", "noiseB"], id="canvas_noise_multi_channel"),
+        pytest.param("firefox", ["toDataURL", "putImageData"], id="has_todataurl_noise"),
+    ],
+)
+def test_evasion_script_contains(browser_type, snippets):
+    script = _build_evasion_script(browser_type=browser_type)
+    assert [s for s in snippets if s not in script] == []
 
 
 def test_build_evasion_script_strips_canvas_noise_chromium():
-    """Canvas noise JS is stripped on chromium (native flag handles it)."""
     script = _build_evasion_script(browser_type="chromium")
     assert "noiseR" not in script
-
-
-def test_build_evasion_script_removes_chrome_markers():
-    script = _build_evasion_script()
-    assert "window.chrome" in script
-    assert "webdriver" in script
 
 
 def test_build_evasion_script_uses_valid_renderer():
@@ -74,60 +75,9 @@ def test_build_evasion_script_varies():
     assert len(scripts) > 1
 
 
-def test_build_evasion_script_has_plugins_spoof():
-    script = _build_evasion_script()
-    assert "plugins" in script
-    assert "PDF Viewer" in script
-    assert "mimeTypes" in script
-
-
-def test_build_evasion_script_has_webrtc_block_firefox():
-    """WebRTC block JS is kept for firefox."""
-    script = _build_evasion_script(browser_type="firefox")
-    assert "RTCPeerConnection" in script
-    assert "iceServers" in script
-
-
 def test_build_evasion_script_strips_webrtc_chromium():
-    """WebRTC block JS is stripped on chromium (native flag handles it)."""
     script = _build_evasion_script(browser_type="chromium")
     assert "iceServers" not in script
-
-
-def test_build_evasion_script_has_audio_context_spoof():
-    script = _build_evasion_script()
-    assert "AudioContext" in script
-    assert "getFloatFrequencyData" in script
-
-
-def test_build_evasion_script_removes_battery_api():
-    script = _build_evasion_script()
-    assert "getBattery" in script
-
-
-def test_build_evasion_script_removes_bluetooth():
-    script = _build_evasion_script()
-    assert "bluetooth" in script
-
-
-def test_build_evasion_script_has_speech_synthesis():
-    script = _build_evasion_script()
-    assert "speechSynthesis" in script
-
-
-def test_canvas_noise_multi_channel():
-    """Canvas noise should modify R, G, B channels independently (firefox)."""
-    script = _build_evasion_script(browser_type="firefox")
-    assert "noiseR" in script
-    assert "noiseG" in script
-    assert "noiseB" in script
-
-
-def test_evasion_script_has_todataurl_noise():
-    """toDataURL should also be patched for canvas fingerprinting (firefox)."""
-    script = _build_evasion_script(browser_type="firefox")
-    assert "toDataURL" in script
-    assert "putImageData" in script
 
 
 def test_stealth_chromium_args_populated():
@@ -140,13 +90,24 @@ def test_harmful_default_args_populated():
     assert len(_HARMFUL_DEFAULT_ARGS) == 5
 
 
-def test_stealth_args_include_native_canvas_noise():
-    assert "--fingerprinting-canvas-image-data-noise" in _STEALTH_CHROMIUM_ARGS
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "--fingerprinting-canvas-image-data-noise",
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--force-webrtc-ip-handling-policy",
+        "--enable-async-dns",
+        "--enable-tcp-fast-open",
+        "--disable-cookie-encryption",
+    ],
+)
+def test_stealth_args_include(argument):
+    assert argument in _STEALTH_CHROMIUM_ARGS
 
 
-def test_stealth_args_include_webrtc_policy():
-    assert "--webrtc-ip-handling-policy=disable_non_proxied_udp" in _STEALTH_CHROMIUM_ARGS
-    assert "--force-webrtc-ip-handling-policy" in _STEALTH_CHROMIUM_ARGS
+@pytest.mark.parametrize("feature", ["TrustTokens", "IsolateOrigins", "site-per-process"])
+def test_stealth_args_mention_feature(feature):
+    assert feature in " ".join(_STEALTH_CHROMIUM_ARGS)
 
 
 def test_strip_section_removes_tagged_content():
@@ -162,24 +123,17 @@ def test_strip_section_no_match():
     assert _strip_section(text, "BAR") == text
 
 
-def test_detect_cloudflare_non_interactive():
-    html = "<html><script>cType: 'non-interactive'</script></html>"
-    assert _detect_cloudflare(html) == "non-interactive"
-
-
-def test_detect_cloudflare_managed():
-    html = '<html><script>cType: "managed"</script></html>'
-    assert _detect_cloudflare(html) == "managed"
-
-
-def test_detect_cloudflare_interactive():
-    html = "<html><script>cType: 'interactive'</script></html>"
-    assert _detect_cloudflare(html) == "interactive"
-
-
-def test_detect_cloudflare_embedded_turnstile():
-    html = '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>'
-    assert _detect_cloudflare(html) == "embedded_turnstile"
+@pytest.mark.parametrize(
+    "html,kind",
+    [
+        ("<html><script>cType: 'non-interactive'</script></html>", "non-interactive"),
+        ('<html><script>cType: "managed"</script></html>', "managed"),
+        ("<html><script>cType: 'interactive'</script></html>", "interactive"),
+        ('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>', "embedded_turnstile"),
+    ],
+)
+def test_detect_cloudflare(html, kind):
+    assert _detect_cloudflare(html) == kind
 
 
 def test_detect_cloudflare_none():
@@ -188,32 +142,7 @@ def test_detect_cloudflare_none():
     assert _detect_cloudflare(None) is None
 
 
-def test_stealth_args_include_trust_tokens():
-    joined = " ".join(_STEALTH_CHROMIUM_ARGS)
-    assert "TrustTokens" in joined
-
-
-def test_stealth_args_include_async_dns():
-    assert "--enable-async-dns" in _STEALTH_CHROMIUM_ARGS
-
-
-def test_stealth_args_include_tcp_fast_open():
-    assert "--enable-tcp-fast-open" in _STEALTH_CHROMIUM_ARGS
-
-
-def test_stealth_args_include_cookie_encryption_disable():
-    assert "--disable-cookie-encryption" in _STEALTH_CHROMIUM_ARGS
-
-
-def test_stealth_args_include_consolidated_disable_features():
-    joined = " ".join(_STEALTH_CHROMIUM_ARGS)
-    assert "IsolateOrigins" in joined
-    assert "site-per-process" in joined
-
-
 def test_evasion_script_honors_profile():
-    from pawgrab.engine.fingerprint import build_profile
-
     profile = build_profile(42069)
     script = _build_evasion_script(profile=profile)
     assert profile.webgl_renderer in script
@@ -222,9 +151,6 @@ def test_evasion_script_honors_profile():
 
 
 def test_context_kwargs_uses_profile():
-    from pawgrab.engine.browser import BrowserPool
-    from pawgrab.engine.fingerprint import build_profile
-
     pool = BrowserPool()
     profile = build_profile(42069)
     kw = pool._context_kwargs(profile=profile)
@@ -235,10 +161,6 @@ def test_context_kwargs_uses_profile():
 
 
 def test_context_kwargs_geo_overrides_profile():
-    from pawgrab.engine.browser import BrowserPool
-    from pawgrab.engine.fingerprint import build_profile
-    from pawgrab.engine.geoip import ProxyGeo
-
     pool = BrowserPool()
     profile = build_profile(42069)
     geo = ProxyGeo(
@@ -260,10 +182,7 @@ def test_context_kwargs_geo_overrides_profile():
 
 
 async def test_acquire_self_heals_on_timeout(monkeypatch):
-    """A starved pool queue mints a page instead of hanging forever (H7)."""
-    from unittest.mock import AsyncMock
-
-    from pawgrab.engine.browser import BrowserPool
+    """A starved pool queue mints a page instead of hanging forever."""
 
     pool = BrowserPool()
     sentinel = object()
@@ -275,10 +194,6 @@ async def test_acquire_self_heals_on_timeout(monkeypatch):
 
 
 async def test_release_isolated_page_closes_context():
-    from unittest.mock import AsyncMock, MagicMock
-
-    from pawgrab.engine.browser import BrowserPool
-
     pool = BrowserPool()
     page = MagicMock()
     page.context = MagicMock()
@@ -287,21 +202,81 @@ async def test_release_isolated_page_closes_context():
     page.context.close.assert_awaited_once()
 
 
-def test_evasion_script_chrome_identity_has_client_hints():
-    from pawgrab.engine.fingerprint import build_profile
+async def test_interrupted_page_setup_closes_its_context(monkeypatch):
+    """A render cancelled at its deadline used to leave the new context open for good."""
 
+    monkeypatch.setattr(settings, "stealth_mode", False)
+    ctx = MagicMock(route=AsyncMock(), close=AsyncMock(), new_page=AsyncMock(side_effect=asyncio.CancelledError))
+    pool = BrowserPool()
+    pool._ensure_proxy_browser = AsyncMock(return_value=MagicMock(new_context=AsyncMock(return_value=ctx)))
+    with pytest.raises(asyncio.CancelledError):
+        await pool.new_isolated_page()
+    ctx.close.assert_awaited_once()
+
+
+async def test_proxy_browser_is_launched_once_and_replaced_after_a_crash(monkeypatch):
+    browsers = []
+
+    async def launch(**kwargs):
+        await asyncio.sleep(0)
+        browsers.append(MagicMock(is_connected=MagicMock(return_value=True)))
+        return browsers[-1]
+
+    pool = BrowserPool()
+    pool._cdp_url = ""
+    pool._playwright = MagicMock()
+    pool._playwright.chromium.launch = launch
+    await asyncio.gather(*(pool._ensure_proxy_browser() for _ in range(3)))
+    assert len(browsers) == 1
+    browsers[0].is_connected.return_value = False
+    assert await pool._ensure_proxy_browser() is browsers[1]
+
+
+async def test_recycling_leaves_cookies_of_pages_in_use():
+    pool = BrowserPool(pool_size=2)
+    pool._persistent_ctx = MagicMock(clear_cookies=AsyncMock())
+    page = MagicMock(context=pool._persistent_ctx, url="https://www.a.com/x", evaluate=AsyncMock(), goto=AsyncMock())
+    await pool.release(page)
+    pattern = pool._persistent_ctx.clear_cookies.await_args.kwargs["domain"]
+    assert pattern.search(".a.com") and not pattern.search("b.com")
+    await pool.release(page)
+    assert pool._persistent_ctx.clear_cookies.await_args.kwargs == {}
+
+
+async def test_acquire_skips_pages_that_crashed_while_idle():
+    pool = BrowserPool(pool_size=1)
+    pool._mint_page = AsyncMock(return_value="fresh")
+    await pool._pages.put(MagicMock(is_closed=MagicMock(return_value=True)))
+    assert await pool.acquire(timeout=0.05) == "fresh"
+
+
+async def test_session_profile_is_rebuilt_when_its_browser_died():
+    pool = BrowserPool()
+    dead = MagicMock(new_page=AsyncMock(side_effect=RuntimeError("closed")), close=AsyncMock())
+    live = MagicMock(new_page=AsyncMock(return_value="page"))
+    pool._session_contexts["s"] = dead
+    pool._session_context = AsyncMock(side_effect=[dead, live])
+    assert await pool.acquire_session_page("s") == "page"
+    dead.close.assert_awaited_once()
+
+
+def test_proxy_credentials_are_passed_separately():
+    """Playwright drops credentials from the server URL, so such proxies answered 407."""
+
+    kw = BrowserPool()._context_kwargs(proxy_url="http://user:p%40ss@proxy.example:8080")
+    assert kw["proxy"] == {"server": "http://proxy.example:8080", "username": "user", "password": "p@ss"}
+
+
+def test_evasion_script_chrome_identity_has_client_hints():
     win = build_profile(seed=7, platform="windows")
     script = _build_evasion_script(browser_type="chromium", profile=win)
     assert "getHighEntropyValues" in script
     assert 'brand: "Google Chrome"' in script
-    import re
 
     assert not [t for t in re.split(r"__", script) if t.isupper() and t not in ("BEGIN_CHROME_ONLY", "END_CHROME_ONLY")]
 
 
 def test_evasion_script_safari_identity_drops_user_agent_data():
-    from pawgrab.engine.fingerprint import build_profile
-
     mac = build_profile(seed=7, platform="macos")
     script = _build_evasion_script(browser_type="chromium", profile=mac)
     assert "delete navigator.userAgentData" in script
@@ -317,10 +292,6 @@ def test_evasion_script_geometry_and_notification():
 
 
 def test_context_kwargs_windows_gets_sec_ch_ua_headers():
-
-    from pawgrab.engine.browser import BrowserPool
-    from pawgrab.engine.fingerprint import build_profile
-
     pool = BrowserPool()
     profile = build_profile(seed=7, platform="windows")
     kwargs = pool._context_kwargs(profile=profile)
@@ -331,9 +302,6 @@ def test_context_kwargs_windows_gets_sec_ch_ua_headers():
 
 
 def test_context_kwargs_safari_no_client_hint_headers():
-    from pawgrab.engine.browser import BrowserPool
-    from pawgrab.engine.fingerprint import build_profile
-
     pool = BrowserPool()
     profile = build_profile(seed=7, platform="macos")
     kwargs = pool._context_kwargs(profile=profile)
@@ -342,16 +310,11 @@ def test_context_kwargs_safari_no_client_hint_headers():
 
 
 def test_redact_endpoint_drops_path_and_query():
-    from pawgrab.engine.browser import _redact_endpoint
-
     assert _redact_endpoint("ws://cloak.host:9222/devtools/browser?token=secret") == "ws://cloak.host:9222"
     assert _redact_endpoint("not a url") == "<endpoint>"
 
 
 def test_cdp_property_chromium_only(monkeypatch):
-    from pawgrab.config import settings
-    from pawgrab.engine.browser import BrowserPool
-
     monkeypatch.setattr(settings, "browser_cdp_url", "ws://localhost:9222")
     assert BrowserPool()._cdp is True
     assert BrowserPool(browser_type="firefox")._cdp is False
@@ -360,18 +323,12 @@ def test_cdp_property_chromium_only(monkeypatch):
 
 
 def test_cdp_url_whitespace_stripped(monkeypatch):
-    from pawgrab.config import settings
-    from pawgrab.engine.browser import BrowserPool
-
     monkeypatch.setattr(settings, "browser_cdp_url", "  ws://localhost:9222  ")
     assert BrowserPool()._cdp_url == "ws://localhost:9222"
 
 
 def _fake_cdp_playwright(monkeypatch):
     """Patch async_playwright so start() connects to a mock CDP browser."""
-    from unittest.mock import AsyncMock, MagicMock
-
-    import pawgrab.engine.browser as browser_mod
 
     ctx = MagicMock()
     ctx.new_page = AsyncMock(side_effect=lambda: MagicMock())
@@ -395,9 +352,6 @@ def _fake_cdp_playwright(monkeypatch):
 
 
 async def test_start_connects_over_cdp(monkeypatch):
-    from pawgrab.config import settings
-    from pawgrab.engine.browser import BrowserPool
-
     monkeypatch.setattr(settings, "browser_cdp_url", "ws://cloak:9222/dt?token=x")
     monkeypatch.setattr(settings, "stealth_mode", False)
     browser, ctx, chromium = _fake_cdp_playwright(monkeypatch)
@@ -419,11 +373,6 @@ async def test_start_connects_over_cdp(monkeypatch):
 
 
 async def test_cdp_ensure_proxy_browser_reuses_connection(monkeypatch):
-    from unittest.mock import MagicMock
-
-    from pawgrab.config import settings
-    from pawgrab.engine.browser import BrowserPool
-
     monkeypatch.setattr(settings, "browser_cdp_url", "ws://cloak:9222")
     browser, _ctx, chromium = _fake_cdp_playwright(monkeypatch)
 
@@ -432,3 +381,48 @@ async def test_cdp_ensure_proxy_browser_reuses_connection(monkeypatch):
     got = await pool._ensure_proxy_browser()
     assert got is browser
     assert pool._proxy_browser is None
+
+
+def _session_pool(monkeypatch, *names):
+    from pawgrab.engine import browser
+
+    monkeypatch.setattr(browser, "_SESSION_REAP_INTERVAL_S", 0.01)
+    pool = browser.BrowserPool()
+    for name in names:
+        ctx = MagicMock(close=AsyncMock(), new_page=AsyncMock(side_effect=lambda: MagicMock(close=AsyncMock())))
+        pool._session_contexts[name] = ctx
+        pool._session_last_used[name] = 0.0
+    return pool
+
+
+async def test_idle_session_browsers_are_closed_by_age(monkeypatch):
+    from pawgrab.engine import browser
+
+    pool = _session_pool(monkeypatch, "old", "used")
+    old = pool._session_contexts["old"]
+    monkeypatch.setattr(browser, "_SESSION_IDLE_S", time.monotonic() / 2)
+    page = await pool.acquire_session_page("used")
+    pool._session_last_used["used"] = 0.0
+    reaper = pool._session_reaper
+    await asyncio.sleep(0.05)
+    old.close.assert_awaited_once()
+    assert list(pool._session_contexts) == ["used"]
+    await pool.release_session_page(page)
+    await asyncio.sleep(0.05)
+    assert "used" in pool._session_contexts
+    pool._session_last_used["used"] = 0.0
+    await asyncio.wait_for(reaper, 1)
+    assert not pool._session_contexts
+    await pool._teardown()
+
+
+async def test_session_cap_spares_sessions_in_use(monkeypatch):
+    monkeypatch.setattr(settings, "browser_max_sessions", 2)
+    pool = _session_pool(monkeypatch, "busy", "idle")
+    await pool.acquire_session_page("busy")
+    pool._session_last_used.update(busy=1.0, idle=2.0)
+    async with pool._session_lock:
+        await pool._evict_idle_sessions()
+    assert list(pool._session_contexts) == ["busy"]
+    await pool._teardown()
+    assert pool._session_reaper is None

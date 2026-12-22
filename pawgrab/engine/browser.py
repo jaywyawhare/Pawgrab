@@ -1,5 +1,3 @@
-"""Patchright browser pool with stealth evasions, standby recycling, and session profiles."""
-
 from __future__ import annotations
 
 import asyncio
@@ -9,26 +7,73 @@ import re
 import shutil
 import tempfile
 import time
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import structlog
 from patchright.async_api import Browser, BrowserContext, Page, async_playwright
 
 from pawgrab.config import settings
-from pawgrab.engine.antibot import stealth_headers
+from pawgrab.engine.antibot import ACCEPT_HTML
+from pawgrab.engine.egress import EgressFilter
 from pawgrab.engine.fingerprint import build_profile
 from pawgrab.engine.geoip import resolve_proxy_geo
+from pawgrab.utils.url_safety import SSRFError, assert_public_peer, assert_public_url, guards_private_addresses, site_of
 
 logger = structlog.get_logger()
 
 
 def _redact_endpoint(url: str) -> str:
-    """scheme://host:port only — drops path/query so CDP auth tokens never log."""
+    """The scheme://host:port of a CDP endpoint, so its auth token is never logged."""
     try:
         p = urlparse(url)
         return f"{p.scheme}://{p.hostname}:{p.port}" if p.hostname else "<endpoint>"
     except Exception:
         return "<endpoint>"
+
+
+def _proxy_settings(proxy_url: str) -> dict[str, str]:
+    """Playwright's proxy option, with the credentials it ignores inside a URL split out."""
+    parsed = urlparse(proxy_url)
+    if not parsed.username:
+        return {"server": proxy_url}
+    host = parsed.netloc.rpartition("@")[2]
+    return {"server": f"{parsed.scheme}://{host}", "username": unquote(parsed.username), "password": unquote(parsed.password or "")}
+
+
+async def goto_public(page, url: str, **kwargs):
+    """``page.goto`` that reports a redirect refused by the egress filter as SSRFError."""
+    hops = [url]
+
+    def _on_request(req):
+        if req.is_navigation_request():
+            hops.append(req.url)
+
+    page.on("request", _on_request)
+    try:
+        return await page.goto(url, **kwargs)
+    except Exception as exc:
+        if "ERR_SOCKS" in str(exc):
+            await assert_public_url(hops[-1])
+        raise
+    finally:
+        page.remove_listener("request", _on_request)
+
+
+async def assert_public_server(response, url: str) -> None:
+    """Raise SSRFError when a browser response came from a private address."""
+    try:
+        addr = await response.server_addr()
+    except Exception:
+        return
+    if isinstance(addr, dict):
+        assert_public_peer(addr.get("ipAddress"), url)
+
+
+async def close_quietly(closable) -> None:
+    try:
+        await closable.close()
+    except Exception:
+        pass
 
 
 _HARMFUL_DEFAULT_ARGS = frozenset(
@@ -94,10 +139,6 @@ _STEALTH_CHROMIUM_ARGS = (
     "--disable-search-engine-choice-screen",
     "--suppress-message-center-popups",
     "--noerrdialogs",
-    # NOTE: do not add "--disable-notifications" — it makes the Notification
-    # API behave unlike a real browser, which bot-detection scripts probe (and
-    # it can halt their remaining checks). Notification permission is handled
-    # via grant_permissions instead.
     "--disable-logging",
     "--log-level=3",
     "--enable-async-dns",
@@ -133,13 +174,15 @@ _STEALTH_CHROMIUM_ARGS = (
 )
 _FINGERPRINT_EVASION_JS = """
 (function() {
+    const UNMASKED_VENDOR_WEBGL = 37445;
+    const UNMASKED_RENDERER_WEBGL = 37446;
     const VENDOR = "__WEBGL_VENDOR__";
     const RENDERER = "__RENDERER__";
     function patchGetParameter(proto) {
         const orig = proto.getParameter;
         proto.getParameter = function(param) {
-            if (param === 37445) return VENDOR;   // UNMASKED_VENDOR_WEBGL
-            if (param === 37446) return RENDERER;  // UNMASKED_RENDERER_WEBGL
+            if (param === UNMASKED_VENDOR_WEBGL) return VENDOR;
+            if (param === UNMASKED_RENDERER_WEBGL) return RENDERER;
             return orig.call(this, param);
         };
     }
@@ -152,29 +195,24 @@ _FINGERPRINT_EVASION_JS = """
 (function() {
     const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
     const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-    // Per-session random noise seed (2-5% intensity, not 0.01%)
-    const noiseR = (Math.random() * 3 + 1) | 0;  // 1-3 bit variation
+    const noiseR = (Math.random() * 3 + 1) | 0;
     const noiseG = (Math.random() * 3 + 1) | 0;
     const noiseB = (Math.random() * 3 + 1) | 0;
     CanvasRenderingContext2D.prototype.getImageData = function() {
         const imageData = origGetImageData.apply(this, arguments);
-        // Apply noise to fingerprint-sized reads (< 500KB = ~350x350 canvas)
         if (imageData.data.length < 500000) {
             const d = imageData.data;
             for (let i = 0; i < d.length; i += 4) {
-                d[i]     = (d[i]     + noiseR) & 0xFF;  // R
-                d[i + 1] = (d[i + 1] - noiseG) & 0xFF;  // G
-                d[i + 2] = (d[i + 2] + noiseB) & 0xFF;  // B
-                // Alpha untouched — modifying alpha is detectable
+                d[i]     = (d[i]     + noiseR) & 0xFF;
+                d[i + 1] = (d[i + 1] - noiseG) & 0xFF;
+                d[i + 2] = (d[i + 2] + noiseB) & 0xFF;
             }
         }
         return imageData;
     };
-    // Also noise toDataURL for canvas fingerprinting via data: URIs
     HTMLCanvasElement.prototype.toDataURL = function() {
         const ctx = this.getContext('2d');
         if (ctx && this.width * this.height < 125000) {
-            // Inject 1 noise pixel at random position
             const x = (Math.random() * this.width) | 0;
             const y = (Math.random() * this.height) | 0;
             const px = ctx.getImageData(x, y, 1, 1);
@@ -187,11 +225,7 @@ _FINGERPRINT_EVASION_JS = """
 // __END_CANVAS_NOISE__
 (function() {
     if (typeof AudioContext === 'undefined' && typeof webkitAudioContext === 'undefined') return;
-    const AC = typeof AudioContext !== 'undefined' ? AudioContext : webkitAudioContext;
-    const origCreateOscillator = AC.prototype.createOscillator;
-    const origCreateDynamicsCompressor = AC.prototype.createDynamicsCompressor;
     const audioNoise = Math.random() * 0.0001;
-    // Patch getFloatFrequencyData to add subtle noise
     const origGetFloat = AnalyserNode.prototype.getFloatFrequencyData;
     AnalyserNode.prototype.getFloatFrequencyData = function(array) {
         origGetFloat.call(this, array);
@@ -217,7 +251,7 @@ Object.defineProperty(navigator, 'hardwareConcurrency', {
     configurable: true,
 });
 Object.defineProperty(navigator, 'maxTouchPoints', {
-    get: () => 0,  // macOS Safari = 0 touch points
+    get: () => 0,
     configurable: true,
 });
 (function() {
@@ -260,11 +294,9 @@ Object.defineProperty(navigator, 'maxTouchPoints', {
 })();
 // __BEGIN_WEBRTC_BLOCK__
 (function() {
-    // Disable WebRTC data channels and peer connections to prevent real IP leak
     if (typeof RTCPeerConnection !== 'undefined') {
         const origRTC = RTCPeerConnection;
         window.RTCPeerConnection = function(config) {
-            // Strip STUN/TURN servers to prevent IP enumeration
             if (config && config.iceServers) {
                 config.iceServers = [];
             }
@@ -272,7 +304,6 @@ Object.defineProperty(navigator, 'maxTouchPoints', {
         };
         window.RTCPeerConnection.prototype = origRTC.prototype;
     }
-    // Also patch the webkit prefixed version
     if (typeof webkitRTCPeerConnection !== 'undefined') {
         window.webkitRTCPeerConnection = window.RTCPeerConnection;
     }
@@ -287,8 +318,6 @@ if (navigator.permissions) {
         return origQuery.call(this, desc);
     };
 }
-// Headless reports 'denied' here while permissions.query says 'prompt' —
-// keep both sides consistent.
 try {
     if (typeof Notification !== 'undefined') {
         Object.defineProperty(Notification, 'permission', {
@@ -334,8 +363,6 @@ try {
     };
 })();
 // __BEGIN_CHROME_ONLY__
-// The UA string is spoofed but Chromium still sends its real brand in
-// sec-ch-ua and navigator.userAgentData — both must be rewritten to match.
 (function() {
     const brands = [
         {brand: "Not A(Brand", version: "8"},
@@ -355,10 +382,10 @@ try {
             toJSON() { return {brands: brands, mobile: mobile, platform: platformStr}; },
             getHighEntropyValues(hints) {
                 return Promise.resolve({
-                    architecture: "__UA_ARCH__",
+                    architecture: "x86",
                     bitness: "64",
                     model: "",
-                    platformVersion: "__UA_PLATFORM_VERSION__",
+                    platformVersion: "15.0.0",
                     uaFullVersion: "__CHROME_MAJOR__.0.0.0",
                     fullVersionList: fullVersionList,
                     wow64: false,
@@ -369,7 +396,7 @@ try {
     }
     const isMobile = __MAX_TOUCH__ > 0;
     Object.defineProperty(navigator, 'userAgentData', {
-        get: () => makeUAD(isMobile, '__UA_PLATFORM_HINT__'),
+        get: () => makeUAD(isMobile, 'Windows'),
         configurable: true,
     });
 })();
@@ -379,43 +406,21 @@ Object.defineProperty(navigator, 'webdriver', {
     configurable: true,
 });
 // __BEGIN_SAFARI_ONLY__
-// Safari identity only: Chromium exposes window.chrome/connection/getBattery/
-// bluetooth/usb natively — deleting them on a "Chrome" UA is itself a tell.
 delete window.chrome;
 Object.defineProperty(window, 'chrome', {
     get: () => undefined,
     configurable: true,
 });
-// Safari has no Client Hints — a "Safari" UA that still exposes
-// navigator.userAgentData is an instant contradiction.
 if ('userAgentData' in navigator) {
     delete navigator.userAgentData;
 }
-if ('connection' in navigator) {
-    Object.defineProperty(navigator, 'connection', {
-        get: () => undefined,
-        configurable: true,
-    });
-}
-// Battery API (Safari removed it years ago)
-if ('getBattery' in navigator) {
-    Object.defineProperty(navigator, 'getBattery', {
-        get: () => undefined,
-        configurable: true,
-    });
-}
-// Bluetooth API (Safari doesn't expose it)
-if ('bluetooth' in navigator) {
-    Object.defineProperty(navigator, 'bluetooth', {
-        get: () => undefined,
-        configurable: true,
-    });
-}
-if ('usb' in navigator) {
-    Object.defineProperty(navigator, 'usb', {
-        get: () => undefined,
-        configurable: true,
-    });
+for (const name of ['connection', 'getBattery', 'bluetooth', 'usb']) {
+    if (name in navigator) {
+        Object.defineProperty(navigator, name, {
+            get: () => undefined,
+            configurable: true,
+        });
+    }
 }
 if (typeof speechSynthesis !== 'undefined') {
     const origGetVoices = speechSynthesis.getVoices;
@@ -445,35 +450,19 @@ if (typeof SpeechRecognition !== 'undefined') {
         configurable: true,
     });
 }
-if ('keyboard' in navigator) {
-    Object.defineProperty(navigator, 'keyboard', {
-        get: () => undefined,
-        configurable: true,
-    });
-}
-if ('serial' in navigator) {
-    Object.defineProperty(navigator, 'serial', {
-        get: () => undefined,
-        configurable: true,
-    });
-}
-if ('hid' in navigator) {
-    Object.defineProperty(navigator, 'hid', {
-        get: () => undefined,
-        configurable: true,
-    });
-}
-if ('presentation' in navigator) {
-    Object.defineProperty(navigator, 'presentation', {
-        get: () => undefined,
-        configurable: true,
-    });
+for (const name of ['keyboard', 'serial', 'hid', 'presentation']) {
+    if (name in navigator) {
+        Object.defineProperty(navigator, name, {
+            get: () => undefined,
+            configurable: true,
+        });
+    }
 }
 """
 
 
 def _strip_section(script: str, tag: str) -> str:
-    """Remove content between ``// __BEGIN_{tag}__`` and ``// __END_{tag}__`` markers."""
+    """Remove the part of a script between its BEGIN and END markers for a tag."""
     pattern = re.compile(
         rf"// __BEGIN_{re.escape(tag)}__.*?// __END_{re.escape(tag)}__\n?",
         re.DOTALL,
@@ -481,78 +470,42 @@ def _strip_section(script: str, tag: str) -> str:
     return pattern.sub("", script)
 
 
+def _chrome_major(user_agent: str) -> str:
+    """Major version of the Chrome a user agent claims to be."""
+    m = re.search(r"Chrome/(\d+)", user_agent)
+    return m.group(1) if m else "136"
+
+
 def _build_evasion_script(browser_type: str = "chromium", profile=None) -> str:
-    """Build fingerprint evasion JS with randomized values matching a consistent profile.
-
-    On Chromium, native flags handle canvas noise and WebRTC blocking, so the
-    JS versions are stripped to avoid detectable ``Function.prototype.toString``
-    leaks.  Firefox/WebKit keep the full script.
-
-    When a :class:`~pawgrab.engine.fingerprint.FingerprintProfile` is supplied,
-    its GPU/hardware values are used so the injected JS agrees with the rest of
-    the context (viewport, timezone, UA); otherwise a random GPU is picked.
+    """Fingerprint evasion JS whose values agree with a profile.
+    @param browser_type str - chromium gets canvas and WebRTC protection from its launch flags instead
+    @param profile FingerprintProfile - random when omitted
     """
-    if profile is not None:
-        renderer = profile.webgl_renderer
-        hw_concurrency = profile.hardware_concurrency
-        dev_memory = profile.device_memory
-    else:
-        profile = build_profile()
-        renderer = profile.webgl_renderer
-        hw_concurrency = profile.hardware_concurrency
-        dev_memory = profile.device_memory
-    script = _FINGERPRINT_EVASION_JS.replace("__RENDERER__", renderer)
-    script = script.replace("__HARDWARE_CONCURRENCY__", str(hw_concurrency))
-    script = script.replace("__DEVICE_MEMORY__", str(dev_memory))
-    vendor, platform_str, webgl_vendor = profile.vendor, profile.platform, profile.webgl_vendor
-    script = script.replace("__VENDOR__", vendor)
-    script = script.replace("__PLATFORM__", platform_str)
-    script = script.replace("__WEBGL_VENDOR__", webgl_vendor)
-
-    # Window-geometry deltas: macOS menu bar (25px) vs Windows taskbar (40px);
-    # outer dimensions add browser chrome (16/88px).
-    is_mac = platform_str == "MacIntel"
-    vw = int(profile.viewport.get("width", 1440))
-    vh = int(profile.viewport.get("height", 900))
-    script = script.replace("__VIEWPORT_W__", str(vw))
-    script = script.replace("__VIEWPORT_H__", str(vh))
-    script = script.replace("__OUTER_DX__", "16")
-    script = script.replace("__OUTER_DY__", "88")
-    script = script.replace("__SCREEN_Y__", "25" if is_mac else "0")
-    script = script.replace("__AVAIL_DY__", "25" if is_mac else "40")
-    script = script.replace("__AVAIL_TOP__", "25" if is_mac else "0")
-
-    renderer_slug = re.sub(r"[^a-z0-9]+", "-", profile.webgl_renderer.lower()).strip("-")
-    gpu_vendor_lc = (
-        "apple"
-        if "apple" in profile.webgl_vendor.lower()
-        else "nvidia"
-        if "nvidia" in webgl_vendor.lower()
-        else "amd"
-        if "amd" in webgl_vendor.lower() or "radeon" in renderer_slug
-        else "intel"
-    )
-    if not is_mac:
-        chrome_major_m = re.search(r"Chrome/(\d+)", profile.user_agent)
-        chrome_major = chrome_major_m.group(1) if chrome_major_m else "136"
-        script = script.replace("__CHROME_MAJOR__", chrome_major)
-        script = script.replace("__UA_ARCH__", "arm" if any(f"m{n}" in renderer_slug for n in (1, 2, 3, 4)) or "arm" in renderer_slug else "x86")
-        script = script.replace("__UA_PLATFORM_VERSION__", "15.0.0")
-        script = script.replace("__UA_PLATFORM_HINT__", "Windows")
-    else:
-        # Chromium exposes navigator.gpu even under the Safari identity.
-        script = script.replace("__CHROME_MAJOR__", "136")
-        script = script.replace("__UA_ARCH__", "arm")
-        script = script.replace("__UA_PLATFORM_VERSION__", "15.0.0")
-        script = script.replace("__UA_PLATFORM_HINT__", "macOS")
-    script = script.replace("__MAX_TOUCH__", str(profile.max_touch_points))
-    script = script.replace("__GPU_VENDOR_LC__", gpu_vendor_lc)
-    script = script.replace("__GPU_ARCH__", renderer_slug)
-
-    if platform_str != "MacIntel":
-        script = _strip_section(script, "SAFARI_ONLY")
-    if is_mac:
-        script = _strip_section(script, "CHROME_ONLY")
+    profile = profile or build_profile()
+    is_mac = profile.platform == "MacIntel"
+    values = {
+        "RENDERER": profile.webgl_renderer,
+        "HARDWARE_CONCURRENCY": profile.hardware_concurrency,
+        "DEVICE_MEMORY": profile.device_memory,
+        "VENDOR": profile.vendor,
+        "PLATFORM": profile.platform,
+        "WEBGL_VENDOR": profile.webgl_vendor,
+        "VIEWPORT_W": profile.viewport["width"],
+        "VIEWPORT_H": profile.viewport["height"],
+        "OUTER_DX": 16,
+        "OUTER_DY": 88,
+        "SCREEN_Y": 25 if is_mac else 0,
+        "AVAIL_DY": 25 if is_mac else 40,
+        "AVAIL_TOP": 25 if is_mac else 0,
+        "CHROME_MAJOR": _chrome_major(profile.user_agent),
+        "MAX_TOUCH": profile.max_touch_points,
+        "GPU_VENDOR_LC": "apple" if is_mac else "nvidia",
+        "GPU_ARCH": re.sub(r"[^a-z0-9]+", "-", profile.webgl_renderer.lower()).strip("-"),
+    }
+    script = _FINGERPRINT_EVASION_JS
+    for name, value in values.items():
+        script = script.replace(f"__{name}__", str(value))
+    script = _strip_section(script, "CHROME_ONLY" if is_mac else "SAFARI_ONLY")
     if browser_type == "chromium":
         script = _strip_section(script, "CANVAS_NOISE")
         script = _strip_section(script, "WEBRTC_BLOCK")
@@ -560,17 +513,15 @@ def _build_evasion_script(browser_type: str = "chromium", profile=None) -> str:
 
 
 async def _apply_stealth(context: BrowserContext) -> None:
-    """Apply playwright-stealth evasions to a browser context."""
     try:
         from playwright_stealth import Stealth
 
-        stealth = Stealth()
-        await stealth.apply_stealth_async(context)
+        await Stealth().apply_stealth_async(context)
     except ImportError:
         logger.debug("playwright_stealth_not_installed")
 
 
-_SHADOW_DOM_FLATTEN_JS = """
+SHADOW_DOM_FLATTEN_JS = """
 (function flattenShadowDOM(root) {
     const elements = root.querySelectorAll('*');
     for (const el of elements) {
@@ -585,7 +536,7 @@ _SHADOW_DOM_FLATTEN_JS = """
     }
 })(document);
 """
-_IFRAME_INLINE_JS = """
+IFRAME_INLINE_JS = """
 (function inlineIframes() {
     const iframes = document.querySelectorAll('iframe');
     for (const iframe of iframes) {
@@ -598,11 +549,11 @@ _IFRAME_INLINE_JS = """
                 iframe.parentNode.insertBefore(wrapper, iframe);
                 iframe.remove();
             }
-        } catch(e) { /* cross-origin, skip */ }
+        } catch(crossOriginError) {}
     }
 })();
 """
-_OVERLAY_REMOVAL_JS = """
+OVERLAY_REMOVAL_JS = """
 (function removeOverlays() {
     const selectors = [
         '[class*="cookie"]', '[id*="cookie"]',
@@ -636,8 +587,8 @@ _OVERLAY_REMOVAL_JS = """
     document.documentElement.style.overflow = 'auto';
 })();
 """
-_SCROLL_TO_BOTTOM_JS = """
-async function scrollToBottom() {
+SCROLL_TO_BOTTOM_JS = """
+(async () => {
     const delay = ms => new Promise(r => setTimeout(r, ms));
     let prevHeight = 0;
     let attempts = 0;
@@ -655,8 +606,7 @@ async function scrollToBottom() {
         prevHeight = newHeight;
     }
     window.scrollTo(0, 0);
-}
-await scrollToBottom();
+})();
 """
 _AD_TRACKER_DOMAINS = frozenset(
     {
@@ -688,11 +638,11 @@ _AD_TRACKER_DOMAINS = frozenset(
         "taboola.com",
     }
 )
-_BLOCKED_MEDIA_TYPES = frozenset({"image", "media", "font"})
+BLOCKED_MEDIA_TYPES = frozenset({"image", "media", "font"})
 
 
-async def _route_handler(route, request=None, *, block_media: bool = False):
-    """Block ad/tracker domains and optionally media resources."""
+async def _route_handler(route, request=None):
+    """Block requests to ad and tracker domains and to private addresses."""
     req = route.request
     try:
         hostname = urlparse(req.url).hostname or ""
@@ -700,19 +650,44 @@ async def _route_handler(route, request=None, *, block_media: bool = False):
         hostname = ""
     if any(hostname == d or hostname.endswith("." + d) for d in _AD_TRACKER_DOMAINS):
         return await route.abort()
-    if block_media and req.resource_type in _BLOCKED_MEDIA_TYPES:
+    if not await _request_is_public(req):
+        logger.warning("browser_request_blocked_ssrf", host=hostname)
         return await route.abort()
     return await route.continue_()
+
+
+_PUBLIC_HOST_TTL_S = 60.0
+_public_hosts: dict[str, float] = {}
+
+
+async def _request_is_public(req) -> bool:
+    """SSRF guard for requests the page makes itself (script navigations, frames, XHR)."""
+    try:
+        parsed = urlparse(req.url)
+    except Exception:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return parsed.scheme != "file"
+    host = parsed.netloc.rsplit("@", 1)[-1]
+    now = time.monotonic()
+    if _public_hosts.get(host, 0.0) > now:
+        return True
+    try:
+        await assert_public_url(req.url)
+    except SSRFError:
+        return False
+    if len(_public_hosts) >= 2000:
+        _public_hosts.clear()
+    _public_hosts[host] = now + _PUBLIC_HOST_TTL_S
+    return True
 
 
 _CF_CHALLENGE_RE = re.compile(r"^https?://challenges\.cloudflare\.com/cdn-cgi/challenge-platform/.*")
 
 
 def _detect_cloudflare(html: str) -> str | None:
-    """Detect Cloudflare challenge type from page HTML.
-
-    Returns one of ``"non-interactive"``, ``"managed"``, ``"interactive"``,
-    ``"embedded_turnstile"``, or ``None`` if no CF challenge is detected.
+    """Cloudflare challenge type of a page.
+    @return str | None - non-interactive, managed, interactive or embedded_turnstile
     """
     if not html:
         return None
@@ -729,7 +704,7 @@ _CF_INTERSTITIAL_BOX_SELECTOR = ".main-content p+div>div>div"
 
 
 async def _cf_page_content(page) -> str:
-    """Get page content, handling errors gracefully."""
+    """HTML of the page, or an empty string while it cannot be read."""
     try:
         return await page.content()
     except Exception:
@@ -737,20 +712,13 @@ async def _cf_page_content(page) -> str:
 
 
 async def _cf_is_solved(page) -> bool:
-    """Check whether the CF challenge has disappeared."""
     return "<title>Just a moment...</title>" not in await _cf_page_content(page)
 
 
 async def solve_cloudflare(page, *, max_retries: int = 2, max_seconds: float | None = None) -> bool:
-    """Attempt to solve a Cloudflare Turnstile challenge on *page*.
-
-    Returns ``True`` if the challenge was solved and the page navigated to
-    the real content, ``False`` otherwise.
-
-    ``max_seconds`` bounds total wall-clock: the retry loops give up once the
-    deadline passes. This keeps "managed" challenges the clicker can't clear from
-    spinning ~90 s/page. Prefer this over cancelling the coroutine externally,
-    which would abort a pending Playwright call and leak an unretrieved future.
+    """Try to solve the Cloudflare Turnstile challenge on a page.
+    @param max_seconds float - wall-clock limit; use it rather than cancelling, which leaks a pending Playwright call
+    @return bool - True once the real page is showing
     """
     deadline = (time.monotonic() + max_seconds) if max_seconds else None
 
@@ -761,8 +729,7 @@ async def solve_cloudflare(page, *, max_retries: int = 2, max_seconds: float | N
         await page.wait_for_load_state("networkidle", timeout=5_000)
     except Exception:
         pass
-    html = await _cf_page_content(page)
-    cf_type = _detect_cloudflare(html)
+    cf_type = _detect_cloudflare(await _cf_page_content(page))
     if cf_type is None:
         return False
     logger.info("cf_challenge_detected", cf_type=cf_type)
@@ -773,7 +740,7 @@ async def solve_cloudflare(page, *, max_retries: int = 2, max_seconds: float | N
             for _wait_iter in range(30):
                 if _expired():
                     return False
-                if "<title>Just a moment...</title>" not in await _cf_page_content(page):
+                if await _cf_is_solved(page):
                     break
                 try:
                     await page.wait_for_timeout(1_000)
@@ -793,11 +760,7 @@ async def solve_cloudflare(page, *, max_retries: int = 2, max_seconds: float | N
                         return False
                     await page.wait_for_timeout(500)
             outer_box = None
-            cf_frame = None
-            for frame in page.frames:
-                if _CF_CHALLENGE_RE.match(frame.url or ""):
-                    cf_frame = frame
-                    break
+            cf_frame = next((frame for frame in page.frames if _CF_CHALLENGE_RE.match(frame.url or "")), None)
             if cf_frame is not None:
                 await page.wait_for_load_state("load", timeout=5_000)
                 if cf_type != "embedded_turnstile":
@@ -808,7 +771,7 @@ async def solve_cloudflare(page, *, max_retries: int = 2, max_seconds: float | N
                         await page.wait_for_timeout(500)
                 frame_el = await cf_frame.frame_element()
                 outer_box = await frame_el.bounding_box()
-            if not cf_frame or not outer_box:
+            if not outer_box:
                 if await _cf_is_solved(page):
                     return True
                 box_sel = _CF_BOX_SELECTOR if cf_type == "embedded_turnstile" else _CF_INTERSTITIAL_BOX_SELECTOR
@@ -915,6 +878,10 @@ class PoolMetrics:
         }
 
 
+_SESSION_IDLE_S = 1800.0
+_SESSION_REAP_INTERVAL_S = 60.0
+
+
 class BrowserPool:
     def __init__(self, pool_size: int | None = None, browser_type: str | None = None):
         self._pool_size = pool_size or settings.browser_pool_size
@@ -925,16 +892,20 @@ class BrowserPool:
         self._playwright = None
         self._started = False
         self._degraded = False
-        self._persistent_contexts: dict[str, BrowserContext] = {}
+        self._start_failed = False
         self._user_data_dir: str | None = None
         self._persistent_ctx: BrowserContext | None = None
         self._proxy_browser: Browser | None = None
+        self._proxy_browser_lock = asyncio.Lock()
         self.metrics = PoolMetrics()
         self._session_contexts: dict[str, BrowserContext] = {}
         self._session_dirs: dict[str, str] = {}
         self._session_last_used: dict[str, float] = {}
         self._session_lock = asyncio.Lock()
+        self._session_pages: dict[Page, str] = {}
+        self._session_reaper: asyncio.Task | None = None
         self._trace_dir: str | None = None
+        self._egress: EgressFilter | None = None
 
     def _context_kwargs(
         self,
@@ -943,57 +914,25 @@ class BrowserPool:
         profile=None,
         geo=None,
     ) -> dict:
-        """Build common context/launch kwargs for stealth sessions.
-
-        ``profile`` is a coherent :class:`FingerprintProfile` (UA/viewport/GPU/
-        timezone drawn from one seed); when absent, values are picked at random
-        as before.  ``geo`` is a resolved :class:`ProxyGeo` for the proxy exit IP
-        — its timezone/locale/geolocation override the profile so the browser
-        agrees with the IP the site sees.
+        """Common context and launch options for a stealth session.
+        @param profile FingerprintProfile - random when omitted
+        @param geo ProxyGeo - proxy exit location; overrides the profile's timezone and locale
         """
-        if profile is not None:
-            ua = profile.user_agent
-            viewport = dict(profile.viewport)
-            timezone = profile.timezone
-            locale = profile.locale
-            accept_language = profile.accept_language
-        else:
-            profile = build_profile()
-            ua = profile.user_agent
-            viewport = dict(profile.viewport)
-            timezone = profile.timezone
-            locale = profile.locale
-            accept_language = profile.accept_language
-
-        if geo is not None:
-            timezone = geo.timezone
-            locale = geo.locale
-            accept_language = geo.accept_language
-        headers = stealth_headers(user_agent=ua, timezone=timezone)
-        if accept_language:
-            headers["Accept-Language"] = accept_language
-        extra = {k: v for k, v in headers.items() if k not in ("User-Agent", "Accept-Encoding")}
-        # Sec-Fetch-* and Upgrade-Insecure-Requests are navigation-scoped: the
-        # browser emits the correct per-request values itself. Forcing them at
-        # context level stamps "Sec-Fetch-Dest: document / Mode: navigate" onto
-        # every subresource (script/css/xhr) — a combination no real browser
-        # sends, which both fingerprints the client and can stop page scripts
-        # from loading. Let Chromium set them.
-        extra = {k: v for k, v in extra.items() if not k.lower().startswith("sec-fetch-") and k.lower() != "upgrade-insecure-requests"}
+        profile = profile or build_profile()
+        place = geo or profile
+        viewport = dict(profile.viewport)
+        extra = {"Accept": ACCEPT_HTML, "Accept-Language": place.accept_language}
         if profile.platform == "Win32":
-            # Chromium sends its real brand in sec-ch-ua even when the UA is
-            # overridden; rewrite them to match.
-            chrome_m = re.search(r"Chrome/(\d+)", ua)
-            chrome_v = chrome_m.group(1) if chrome_m else "136"
+            chrome_v = _chrome_major(profile.user_agent)
             extra["sec-ch-ua"] = f'"Not A(Brand";v="8", "Chromium";v="{chrome_v}", "Google Chrome";v="{chrome_v}"'
             extra["sec-ch-ua-mobile"] = "?0"
             extra["sec-ch-ua-platform"] = '"Windows"'
         kwargs: dict = dict(
-            user_agent=ua,
-            locale=locale,
-            timezone_id=timezone,
+            user_agent=profile.user_agent,
+            locale=place.locale,
+            timezone_id=place.timezone,
             viewport=viewport,
-            screen={"width": viewport["width"], "height": viewport["height"]},
+            screen=dict(viewport),
             extra_http_headers=extra,
             color_scheme="dark",
             device_scale_factor=2,
@@ -1001,11 +940,10 @@ class BrowserPool:
             has_touch=False,
             service_workers="allow",
             ignore_https_errors=True,
-            # No notifications grant — the evasion script reports 'prompt'.
             permissions=["geolocation"],
         )
         if proxy_url:
-            kwargs["proxy"] = {"server": proxy_url}
+            kwargs["proxy"] = _proxy_settings(proxy_url)
         if geolocation is None and geo is not None:
             geolocation = {"latitude": geo.latitude, "longitude": geo.longitude, "accuracy": 100}
         if geolocation:
@@ -1021,66 +959,59 @@ class BrowserPool:
         proxy_url: str | None = None,
         geolocation: dict[str, float] | None = None,
     ) -> Page:
-        """Create a new page with stealth evasions.
-
-        For Chromium without a proxy, reuses the persistent context (shared
-        cookies/localStorage make the browser look like a returning visitor).
-        When proxy_url is set, a separate browser context is created.
-        """
-        if not proxy_url and self._persistent_ctx is not None:
-            return await self._persistent_ctx.new_page()
-        profile = build_profile(settings.fingerprint_seed or None)
+        """Open a page in the shared context, or in one of its own when a proxy is given."""
         if proxy_url:
-            browser = await self._ensure_proxy_browser()
-            if self._cdp:
-                logger.warning("browser_cdp_proxy_ignored", endpoint=_redact_endpoint(self._cdp_url))
-                ctx_kwargs = self._context_kwargs(geolocation=geolocation, profile=profile)
-            else:
-                geo = await resolve_proxy_geo(proxy_url)
-                ctx_kwargs = self._context_kwargs(proxy_url=proxy_url, geolocation=geolocation, profile=profile, geo=geo)
-            ctx = await browser.new_context(**ctx_kwargs)
-            if settings.stealth_mode:
-                await _apply_stealth(ctx)
-                evasion_js = _build_evasion_script(browser_type=self._browser_type, profile=profile)
-                await ctx.add_init_script(evasion_js)
-            await ctx.route("**/*", _route_handler)
-            return await ctx.new_page()
+            return await self.new_isolated_page(proxy_url=proxy_url, geolocation=geolocation)
+        if self._persistent_ctx is not None:
+            return await self._persistent_ctx.new_page()
         assert self._browser is not None
-        ctx_kwargs = self._context_kwargs(geolocation=geolocation, profile=profile)
-        ctx = await self._browser.new_context(**ctx_kwargs)
+        profile = build_profile(settings.fingerprint_seed or None)
+        return await self._page_in_new_context(self._browser, self._context_kwargs(geolocation=geolocation, profile=profile), profile)
+
+    async def _page_in_new_context(self, browser: Browser, ctx_kwargs: dict, profile) -> Page:
+        """Open a page in its own context, closing the context if the setup is interrupted."""
+        ctx = await browser.new_context(**ctx_kwargs)
+        try:
+            await self._prepare_context(ctx, profile)
+            return await ctx.new_page()
+        except BaseException:
+            await close_quietly(ctx)
+            raise
+
+    async def _prepare_context(self, ctx: BrowserContext, profile) -> None:
         if settings.stealth_mode:
             await _apply_stealth(ctx)
-            evasion_js = _build_evasion_script(browser_type=self._browser_type, profile=profile)
-            await ctx.add_init_script(evasion_js)
+            await ctx.add_init_script(_build_evasion_script(browser_type=self._browser_type, profile=profile))
         await ctx.route("**/*", _route_handler)
-        return await ctx.new_page()
 
-    async def _get_browser_launcher(self):
-        """Get the browser launcher based on configured browser type."""
-        match self._browser_type:
-            case "firefox":
-                return self._playwright.firefox
-            case "webkit":
-                return self._playwright.webkit
-            case _:
-                return self._playwright.chromium
+    def _launch_options(self, *, own_proxy: bool = False) -> dict:
+        """Browser launch options.
+        @param own_proxy bool - the context brings its own proxy, so bypass the egress filter
+        """
+        options: dict = {"headless": True}
+        proxied = own_proxy or self._egress is not None
+        if self._browser_type == "chromium":
+            options["channel"] = settings.browser_channel or None
+            options["args"] = [a for a in _STEALTH_CHROMIUM_ARGS if not (proxied and a == "--no-proxy-server")]
+            options["ignore_default_args"] = list(_HARMFUL_DEFAULT_ARGS)
+        if self._egress is not None and not own_proxy:
+            options["proxy"] = {"server": self._egress.url}
+        return options
+
+    @property
+    def filters_egress(self) -> bool:
+        """Whether connections are checked as they are made, which hides the real peer address."""
+        return self._egress is not None
+
+    def _launcher(self):
+        return getattr(self._playwright, self._browser_type if self._browser_type in ("firefox", "webkit") else "chromium")
 
     @property
     def _cdp(self) -> bool:
-        """True when connecting to an external patched Chromium over CDP.
-
-        CDP connect is Chromium-only; a non-chromium ``browser_type`` falls back
-        to a local launch even if a CDP URL is set.
-        """
+        """Whether to use an external Chromium over CDP; other browser types always launch locally."""
         return bool(self._cdp_url) and self._browser_type == "chromium"
 
     async def _connect_cdp(self) -> Browser:
-        """Connect to the externally-run patched Chromium (e.g. CloakBrowser).
-
-        The remote browser's compile-time fingerprint patches are the point of
-        connecting; Pawgrab layers its per-context JS stealth, seeded fingerprint
-        and request routing on top via ``new_context``.
-        """
         browser = await self._playwright.chromium.connect_over_cdp(
             self._cdp_url,
             timeout=settings.browser_cdp_timeout_ms,
@@ -1089,84 +1020,38 @@ class BrowserPool:
         return browser
 
     async def _ensure_proxy_browser(self) -> Browser:
-        """Return the browser used for fresh/proxied contexts, creating it lazily.
-
-        On the CDP path the connected browser is reused (we cannot spawn a second
-        process, and its proxy is fixed at its own launch); otherwise a dedicated
-        local browser is launched on first use.
-        """
+        """The browser for isolated contexts, launched on first use; over CDP the connected one."""
         if self._cdp:
             if self._browser is None:
                 self._browser = await self._connect_cdp()
             return self._browser
-        if self._proxy_browser is None:
-            launcher = await self._get_browser_launcher()
-            is_chromium = self._browser_type == "chromium"
-            self._proxy_browser = await launcher.launch(
-                headless=True,
-                args=list(_STEALTH_CHROMIUM_ARGS) if is_chromium else None,
-                ignore_default_args=list(_HARMFUL_DEFAULT_ARGS) if is_chromium else None,
-            )
-        return self._proxy_browser
+        async with self._proxy_browser_lock:
+            if self._proxy_browser is None or not self._proxy_browser.is_connected():
+                self._proxy_browser = await self._launcher().launch(**self._launch_options())
+            return self._proxy_browser
 
     async def start(self):
         if self._started:
             return
-        self._playwright = await async_playwright().start()
-        launcher = await self._get_browser_launcher()
-        is_chromium = self._browser_type == "chromium"
-        if self._cdp:
-            self._browser = await self._connect_cdp()
-            profile = build_profile(settings.fingerprint_seed or None)
-            ctx_kwargs = self._context_kwargs(profile=profile)
-            ctx_kwargs.pop("permissions", None)
-            self._persistent_ctx = await self._browser.new_context(**ctx_kwargs)
-            if settings.stealth_mode:
-                await _apply_stealth(self._persistent_ctx)
-                evasion_js = _build_evasion_script(browser_type="chromium", profile=profile)
-                await self._persistent_ctx.add_init_script(evasion_js)
-            await self._persistent_ctx.route("**/*", _route_handler)
-            try:
-                await self._persistent_ctx.grant_permissions(["geolocation", "notifications"])
-            except Exception:
-                pass
-            for _ in range(self._pool_size):
-                page = await self._persistent_ctx.new_page()
-                await self._pages.put(page)
-        elif is_chromium:
-            self._user_data_dir = tempfile.mkdtemp(prefix="pawgrab_chrome_")
+        try:
+            await self._start()
+            self._start_failed = False
+        except BaseException:
+            self._start_failed = True
+            await self._teardown()
+            raise
 
-            profile = build_profile(settings.fingerprint_seed or None)
-            ctx_kwargs = self._context_kwargs(profile=profile)
-            ctx_kwargs.pop("permissions", None)
-            self._persistent_ctx = await launcher.launch_persistent_context(
-                self._user_data_dir,
-                headless=True,
-                channel=settings.browser_channel or None,
-                args=list(_STEALTH_CHROMIUM_ARGS),
-                ignore_default_args=list(_HARMFUL_DEFAULT_ARGS),
-                **ctx_kwargs,
-            )
-            if settings.stealth_mode:
-                await _apply_stealth(self._persistent_ctx)
-                evasion_js = _build_evasion_script(browser_type="chromium", profile=profile)
-                await self._persistent_ctx.add_init_script(evasion_js)
-            await self._persistent_ctx.route("**/*", _route_handler)
-            try:
-                await self._persistent_ctx.grant_permissions(
-                    ["geolocation", "notifications"],
-                )
-            except Exception:
-                pass
-            self._browser = None
-            for _ in range(self._pool_size):
-                page = await self._persistent_ctx.new_page()
-                await self._pages.put(page)
+    async def _start(self):
+        self._playwright = await async_playwright().start()
+        if not self._cdp and guards_private_addresses():
+            self._egress = EgressFilter()
+            await self._egress.start()
+        if self._browser_type == "chromium":
+            await self._open_persistent_context()
         else:
-            self._browser = await launcher.launch(headless=True)
-            for _ in range(self._pool_size):
-                page = await self._new_stealth_page()
-                await self._pages.put(page)
+            self._browser = await self._launcher().launch(**self._launch_options())
+        for _ in range(self._pool_size):
+            await self._pages.put(await self._new_stealth_page())
         self._started = True
         logger.info(
             "browser_pool_started",
@@ -1175,8 +1060,28 @@ class BrowserPool:
             stealth=settings.stealth_mode,
         )
 
+    async def _open_persistent_context(self) -> None:
+        """Open the context every pooled page shares, over CDP or in a local profile."""
+        profile = build_profile(settings.fingerprint_seed or None)
+        ctx_kwargs = self._context_kwargs(profile=profile)
+        ctx_kwargs.pop("permissions", None)
+        if self._cdp:
+            self._browser = await self._connect_cdp()
+            self._persistent_ctx = await self._browser.new_context(**ctx_kwargs)
+        else:
+            self._user_data_dir = tempfile.mkdtemp(prefix="pawgrab_chrome_")
+            self._persistent_ctx = await self._launcher().launch_persistent_context(
+                self._user_data_dir,
+                **self._launch_options(),
+                **ctx_kwargs,
+            )
+        await self._prepare_context(self._persistent_ctx, profile)
+        try:
+            await self._persistent_ctx.grant_permissions(["geolocation", "notifications"])
+        except Exception:
+            pass
+
     def stats(self) -> dict:
-        """Public pool status snapshot (avoids reaching into private attributes)."""
         return {
             "status": "active",
             "pool_size": self._pool_size,
@@ -1186,20 +1091,13 @@ class BrowserPool:
             **self.metrics.snapshot(),
         }
 
-    async def _close_page(self, page: Page) -> None:
-        """Close a page — close just the page if persistent, or the whole context otherwise.
+    def _is_shared(self, page: Page) -> bool:
+        """Whether a page lives in the context all pooled pages share."""
+        return self._persistent_ctx is not None and page.context == self._persistent_ctx
 
-        For proxy pages, closing the context also frees the proxy browser context,
-        preventing unbounded context accumulation.
-        """
-        is_persistent = self._persistent_ctx is not None and page.context == self._persistent_ctx
-        try:
-            if is_persistent:
-                await page.close()
-            else:
-                await page.context.close()
-        except Exception:
-            pass
+    async def _close_page(self, page: Page) -> None:
+        """Close a page, and its context too unless pooled pages share it."""
+        await close_quietly(page if self._is_shared(page) else page.context)
 
     async def replace_with_proxied_page(
         self,
@@ -1207,7 +1105,6 @@ class BrowserPool:
         proxy_url: str,
         geolocation: dict[str, float] | None = None,
     ) -> Page:
-        """Close old_page and create a new stealth page with proxy."""
         await self._close_page(old_page)
         return await self._new_stealth_page(proxy_url=proxy_url, geolocation=geolocation)
 
@@ -1217,12 +1114,7 @@ class BrowserPool:
         proxy_url: str | None = None,
         geolocation: dict[str, float] | None = None,
     ) -> Page:
-        """Create a page in a FRESH context, never the shared persistent one.
-
-        Used for requests carrying caller-supplied cookies so credentials/session
-        state never bleed into the shared cookie jar (multi-tenant isolation).
-        Caller MUST release via :meth:`release_isolated_page`.
-        """
+        """Open a page in a fresh context, so caller cookies never reach the shared jar; free it with release_isolated_page."""
         browser = await self._ensure_proxy_browser()
         profile = build_profile(settings.fingerprint_seed or None)
         if proxy_url and self._cdp:
@@ -1230,22 +1122,14 @@ class BrowserPool:
             proxy_url = None
         geo = await resolve_proxy_geo(proxy_url) if proxy_url else None
         ctx_kwargs = self._context_kwargs(proxy_url=proxy_url, geolocation=geolocation, profile=profile, geo=geo)
-        ctx = await browser.new_context(**ctx_kwargs)
-        if settings.stealth_mode:
-            await _apply_stealth(ctx)
-            await ctx.add_init_script(_build_evasion_script(browser_type=self._browser_type, profile=profile))
-        await ctx.route("**/*", _route_handler)
-        return await ctx.new_page()
+        return await self._page_in_new_context(browser, ctx_kwargs, profile)
 
     async def release_isolated_page(self, page: Page) -> None:
-        """Close an isolated page's context (frees cookies/state)."""
-        try:
-            await page.context.close()
-        except Exception:
-            pass
+        """Close an isolated page together with its context."""
+        await close_quietly(page.context)
 
     async def _mint_page(self) -> Page:
-        """Create a page on demand when the pool queue is starved (self-heal)."""
+        """Open a page on demand when the pool has none to give."""
         if self._persistent_ctx is not None:
             try:
                 page = await self._persistent_ctx.new_page()
@@ -1264,9 +1148,17 @@ class BrowserPool:
         return page
 
     async def acquire(self, timeout: float = 30.0) -> Page:
+        if self._start_failed:
+            raise RuntimeError("Browser pool failed to start")
         t0 = time.monotonic()
+        if self._degraded and self._pages.empty():
+            timeout = 0
         try:
             page = await asyncio.wait_for(self._pages.get(), timeout=timeout)
+            while page.is_closed() is True:
+                page = self._pages.get_nowait()
+        except asyncio.QueueEmpty:
+            page = await self._mint_page()
         except TimeoutError:
             logger.warning("browser_pool_acquire_timeout_minting_page")
             page = await self._mint_page()
@@ -1275,33 +1167,33 @@ class BrowserPool:
         return page
 
     async def _recycle_page(self, page: Page) -> Page | None:
-        """Reset a persistent-context page to about:blank instead of destroying it."""
-        if not settings.browser_standby_recycle:
+        """Reset a shared-context page to about:blank instead of replacing it.
+        @return Page | None - None when the page cannot be reused
+        """
+        if not settings.browser_standby_recycle or not self._is_shared(page):
             return None
-        is_persistent = self._persistent_ctx is not None and page.context == self._persistent_ctx
-        if not is_persistent:
-            return None
+        ctx, site = page.context, site_of(urlparse(str(page.url)).hostname or "")
         try:
+            try:
+                await asyncio.wait_for(page.evaluate(_PAGE_RESET_JS), timeout=2.0)
+            except Exception:
+                pass
             await page.goto("about:blank", timeout=5_000)
-            await page.evaluate(_PAGE_RESET_JS)
-
-            await page.context.clear_cookies()
+            if self._pages.qsize() >= self._pool_size - 1:
+                await ctx.clear_cookies()
+            elif site:
+                await ctx.clear_cookies(domain=re.compile(rf"(^|\.){re.escape(site)}$"))
             self.metrics.total_recycles += 1
             return page
         except Exception:
             self.metrics.recycle_failures += 1
-            try:
-                await page.close()
-            except Exception:
-                pass
+            await close_quietly(page)
             return None
 
     async def release(self, page: Page):
         self.metrics.total_releases += 1
-        if self._degraded:
-            await self._close_page(page)
-            return
-        if not self._persistent_ctx and not self._browser:
+        stopped = not self._persistent_ctx and not self._browser
+        if self._degraded or stopped or self._pages.qsize() >= self._pool_size:
             await self._close_page(page)
             return
         recycled = await self._recycle_page(page)
@@ -1328,88 +1220,93 @@ class BrowserPool:
         if new_page is not None:
             await self._pages.put(new_page)
 
-    async def acquire_session_page(self, session_id: str) -> Page:
-        """Acquire a page bound to a persistent context for the given session."""
+    async def acquire_session_page(self, session_id: str, proxy_url: str | None = None) -> Page:
+        """Open a page in the session's own context.
+        @param proxy_url str - used only when the context is created: a session keeps one exit address
+        """
         t0 = time.monotonic()
+        ctx = await self._session_context(session_id, proxy_url)
+        if self._session_reaper is None or self._session_reaper.done():
+            self._session_reaper = asyncio.create_task(self._reap_idle_sessions())
+        try:
+            page = await ctx.new_page()
+        except Exception:
+            if self._session_contexts.get(session_id) is ctx:
+                await self.close_session(session_id)
+            page = await (await self._session_context(session_id, proxy_url)).new_page()
+        self._session_pages[page] = session_id
+        self.metrics.record_acquire((time.monotonic() - t0) * 1000)
+        return page
 
+    async def _session_context(self, session_id: str, proxy_url: str | None) -> BrowserContext:
         async with self._session_lock:
             ctx = self._session_contexts.get(session_id)
             if ctx is None:
                 await self._evict_idle_sessions()
-                launcher = await self._get_browser_launcher()
-                is_chromium = self._browser_type == "chromium"
-
                 session_profile = build_profile(settings.fingerprint_seed or session_id)
-                ctx_kwargs = self._context_kwargs(profile=session_profile)
+                if self._cdp:
+                    proxy_url = None
+                geo = await resolve_proxy_geo(proxy_url) if proxy_url else None
+                ctx_kwargs = self._context_kwargs(proxy_url=proxy_url, profile=session_profile, geo=geo)
                 ctx_kwargs.pop("permissions", None)
                 if self._cdp:
                     browser = await self._ensure_proxy_browser()
                     ctx = await browser.new_context(**ctx_kwargs)
-                elif is_chromium:
+                elif self._browser_type == "chromium":
                     user_data_dir = tempfile.mkdtemp(prefix=f"pawgrab_session_{session_id[:8]}_")
+                    try:
+                        ctx = await self._launcher().launch_persistent_context(
+                            user_data_dir,
+                            **self._launch_options(own_proxy=bool(proxy_url)),
+                            **ctx_kwargs,
+                        )
+                    except BaseException:
+                        shutil.rmtree(user_data_dir, ignore_errors=True)
+                        raise
                     self._session_dirs[session_id] = user_data_dir
-                    ctx = await launcher.launch_persistent_context(
-                        user_data_dir,
-                        headless=True,
-                        args=list(_STEALTH_CHROMIUM_ARGS),
-                        ignore_default_args=list(_HARMFUL_DEFAULT_ARGS),
-                        **ctx_kwargs,
-                    )
                 else:
                     if self._browser is None:
-                        self._browser = await launcher.launch(headless=True)
+                        self._browser = await self._launcher().launch(**self._launch_options())
                     ctx = await self._browser.new_context(**ctx_kwargs)
-                if settings.stealth_mode:
-                    await _apply_stealth(ctx)
-                    evasion_js = _build_evasion_script(browser_type=self._browser_type, profile=session_profile)
-                    await ctx.add_init_script(evasion_js)
-                await ctx.route("**/*", _route_handler)
+                try:
+                    await self._prepare_context(ctx, session_profile)
+                except BaseException:
+                    await close_quietly(ctx)
+                    shutil.rmtree(self._session_dirs.pop(session_id, ""), ignore_errors=True)
+                    raise
                 self._session_contexts[session_id] = ctx
                 logger.info("session_context_created", session_id=session_id)
             self._session_last_used[session_id] = time.monotonic()
-        page = await ctx.new_page()
-        elapsed_ms = (time.monotonic() - t0) * 1000
-        self.metrics.record_acquire(elapsed_ms)
-        return page
+            return ctx
 
     async def _evict_idle_sessions(self) -> None:
-        """Bound the session-context pool: close the least-recently-used ones.
+        """Close the least recently used sessions at the cap, those with an open page last; the caller holds the session lock."""
+        while len(self._session_contexts) >= settings.browser_max_sessions:
+            busy = set(self._session_pages.values())
+            oldest = min(self._session_contexts, key=lambda s: (s in busy, self._session_last_used.get(s, 0.0)))
+            await self.close_session(oldest)
 
-        Caller must hold ``self._session_lock``. Prevents unbounded context/temp-dir
-        growth when callers never call ``close_session``.
-        """
-        cap = settings.browser_max_sessions
-        while len(self._session_contexts) >= cap:
-            oldest = min(
-                self._session_contexts,
-                key=lambda s: self._session_last_used.get(s, 0.0),
-            )
-            ctx = self._session_contexts.pop(oldest, None)
-            self._session_last_used.pop(oldest, None)
-            if ctx is not None:
-                try:
-                    await ctx.close()
-                except Exception:
-                    pass
-            data_dir = self._session_dirs.pop(oldest, None)
-            if data_dir:
-                shutil.rmtree(data_dir, ignore_errors=True)
-            logger.info("session_context_evicted", session_id=oldest)
+    async def _reap_idle_sessions(self) -> None:
+        """Close sessions nobody has used for a while; ends when none are left."""
+        while self._session_contexts:
+            await asyncio.sleep(_SESSION_REAP_INTERVAL_S)
+            async with self._session_lock:
+                cutoff = time.monotonic() - _SESSION_IDLE_S
+                busy = set(self._session_pages.values())
+                for sid in [s for s in self._session_contexts if s not in busy and self._session_last_used.get(s, 0.0) < cutoff]:
+                    await self.close_session(sid)
 
     async def release_session_page(self, page: Page) -> None:
-        try:
-            await page.close()
-        except Exception:
-            pass
+        session_id = self._session_pages.pop(page, None)
+        if session_id in self._session_contexts:
+            self._session_last_used[session_id] = time.monotonic()
+        await close_quietly(page)
 
     async def close_session(self, session_id: str) -> None:
         ctx = self._session_contexts.pop(session_id, None)
         self._session_last_used.pop(session_id, None)
         if ctx:
-            try:
-                await ctx.close()
-            except Exception:
-                pass
+            await close_quietly(ctx)
         data_dir = self._session_dirs.pop(session_id, None)
         if data_dir:
             shutil.rmtree(data_dir, ignore_errors=True)
@@ -1443,38 +1340,32 @@ class BrowserPool:
     async def stop(self):
         if not self._started:
             return
+        await self._teardown()
+
+    async def _teardown(self):
+        if self._session_reaper is not None:
+            self._session_reaper.cancel()
+            await asyncio.wait({self._session_reaper})
+            self._session_reaper = None
         for sid in list(self._session_contexts):
             await self.close_session(sid)
-        for ctx in self._persistent_contexts.values():
-            try:
-                await ctx.close()
-            except Exception:
-                pass
-        self._persistent_contexts.clear()
         while not self._pages.empty():
-            page = self._pages.get_nowait()
-            try:
-                await page.close()
-            except Exception:
-                pass
+            await close_quietly(self._pages.get_nowait())
         if self._persistent_ctx:
-            try:
-                await self._persistent_ctx.close()
-            except Exception:
-                pass
+            await close_quietly(self._persistent_ctx)
             self._persistent_ctx = None
         if self._proxy_browser:
-            try:
-                await self._proxy_browser.close()
-            except Exception:
-                pass
+            await close_quietly(self._proxy_browser)
             self._proxy_browser = None
         if self._browser:
-            await self._browser.close()
+            await close_quietly(self._browser)
             self._browser = None
         if self._playwright:
             await self._playwright.stop()
             self._playwright = None
+        if self._egress is not None:
+            await self._egress.stop()
+            self._egress = None
         if self._user_data_dir:
             shutil.rmtree(self._user_data_dir, ignore_errors=True)
             self._user_data_dir = None
@@ -1482,5 +1373,4 @@ class BrowserPool:
             shutil.rmtree(self._trace_dir, ignore_errors=True)
             self._trace_dir = None
         self._started = False
-        final_metrics = self.metrics.snapshot()
-        logger.info("browser_pool_stopped", **final_metrics)
+        logger.info("browser_pool_stopped", **self.metrics.snapshot())
