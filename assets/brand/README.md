@@ -9,8 +9,8 @@ The Pawgrab mascot and wordmark, in light/dark variants, as transparent SVG and 
 |-------|-----|-------|
 | **Banner** 1500×500 | README / repo header | `pawgrab-banner-{light,dark}.svg` · `png/` |
 | **Social** 1280×640 | GitHub social preview (PNG only) | `png/pawgrab-social-{light,dark}@2x.png` |
-| **Lockup — horizontal** | compact logo beside text | `pawgrab-lockup-horizontal-{light,dark}.svg` |
-| **Lockup — stacked** | square-ish logo | `pawgrab-lockup-stacked-{light,dark}.svg` |
+| **Lockup, horizontal** | compact logo beside text | `pawgrab-lockup-horizontal-{light,dark}.svg` |
+| **Lockup, stacked** | square-ish logo | `pawgrab-lockup-stacked-{light,dark}.svg` |
 | **Mark** | icon only, favicon, avatar | `pawgrab-mark-{light,dark}.svg` |
 
 Use the **light** variant on light backgrounds, **dark** on dark (the dark mark adds a

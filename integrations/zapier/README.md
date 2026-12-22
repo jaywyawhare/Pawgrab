@@ -34,7 +34,6 @@ The connection test calls `/health/capabilities`, which needs the key.
 Zapier stops an action after about 30 seconds. Slow pages, long agent runs and searches with many results can exceed that; use
 **Start Crawl** with a webhook for larger jobs.
 
-## What was checked
+## Status
 
-`npm test` runs every action with Zapier's own test runner against a local stand-in server, and the definition passes
-`zapier-platform-schema`. It was not pushed to Zapier or tried in the Zap editor, and `zapier-platform validate` was not run.
+`npm test` runs every action against a local stand-in server. Not yet tested in the Zap editor.
