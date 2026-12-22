@@ -1,5 +1,3 @@
-"""Proxy pool with rotation, health checking, and auto-eviction."""
-
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +10,7 @@ from urllib.parse import urlparse
 import structlog
 
 from pawgrab.config import settings
-from pawgrab.utils.url_safety import redact_url_creds
+from pawgrab.utils.url_safety import mask_url_password, redact_url_creds
 
 logger = structlog.get_logger()
 _VALID_PROXY_SCHEMES = frozenset({"http", "https", "socks4", "socks5", "socks5h"})
@@ -22,6 +20,10 @@ _HEALTH_CHECK_URLS = [
     "https://icanhazip.com",
 ]
 _RECENT_WINDOW = 300.0
+
+
+def _split(urls: str) -> list[str]:
+    return [u.strip() for u in urls.split(",") if u.strip()]
 
 
 class RotationPolicy(enum.Enum):
@@ -78,16 +80,11 @@ class ProxyEntry:
 
     def should_skip(self, offer_limit: int) -> bool:
         self._reset_window_if_needed()
-
         if self.reanimate_after is not None and time.monotonic() >= self.reanimate_after:
             self.ok = True
             self.reanimate_after = None
             self.reanimated += 1
-        if not self.ok:
-            return True
-        if self.recent_offered >= offer_limit:
-            return True
-        return False
+        return not self.ok or self.recent_offered >= offer_limit
 
     def should_evict(self, failure_threshold: int) -> bool:
         self._reset_window_if_needed()
@@ -95,13 +92,12 @@ class ProxyEntry:
 
     @property
     def is_socks(self) -> bool:
-        """Return True if the proxy uses a SOCKS protocol (socks4/socks5/socks5h)."""
         return self.url.startswith(("socks4://", "socks5://", "socks5h://"))
 
     def snapshot(self) -> dict:
         self._reset_window_if_needed()
         return {
-            "url": self.url,
+            "url": mask_url_password(self.url),
             "ok": self.ok,
             "speed": round(self.speed, 4),
             "offered": self.offered,
@@ -131,21 +127,19 @@ class ProxyPool:
             self._policy = RotationPolicy(settings.proxy_rotation_policy)
         except ValueError:
             self._policy = RotationPolicy.ROUND_ROBIN
-        urls: list[str] = []
-        if settings.proxy_urls:
-            urls = [p.strip() for p in settings.proxy_urls.split(",") if p.strip()]
-        if not urls and settings.proxy_url:
-            urls = [settings.proxy_url]
-        for url in urls:
+        for url in _split(settings.proxy_urls) or ([settings.proxy_url] if settings.proxy_url else []):
             self.add_proxy(url)
-        if settings.proxy_urls_premium:
-            for url in (p.strip() for p in settings.proxy_urls_premium.split(",") if p.strip()):
-                self.add_proxy(url, tier="premium")
+        for url in _split(settings.proxy_urls_premium):
+            self.add_proxy(url, tier="premium")
         if self._entries:
-            self._eviction_task = asyncio.create_task(self._eviction_loop())
-            if settings.proxy_health_check:
-                self._health_task = asyncio.create_task(self._health_check_loop())
+            self._start_loops()
             logger.info("proxy_pool_started", count=len(self._entries), policy=self._policy.value)
+
+    def _start_loops(self) -> None:
+        if self._eviction_task is None:
+            self._eviction_task = asyncio.create_task(self._eviction_loop())
+        if self._health_task is None and settings.proxy_health_check:
+            self._health_task = asyncio.create_task(self._health_check_loop())
 
     async def stop(self) -> None:
         for task in (self._eviction_task, self._health_task):
@@ -160,10 +154,8 @@ class ProxyPool:
         logger.info("proxy_pool_stopped", count=len(self._entries))
 
     def add_proxy(self, url: str, tier: str = "standard") -> bool:
-        """Add a proxy (idempotent). Returns True if added, False if duplicate.
-
-        Supports http, https, socks4, socks5, and socks5h proxy schemes.
-        ``tier`` is "standard" (datacenter) or "premium" (residential/mobile).
+        """Add a proxy; False when its scheme is invalid or it is already there.
+        @param tier str - standard (datacenter) or premium (residential, mobile)
         """
         parsed = urlparse(url)
         if parsed.scheme not in _VALID_PROXY_SCHEMES:
@@ -174,42 +166,32 @@ class ProxyPool:
                 valid=sorted(_VALID_PROXY_SCHEMES),
             )
             return False
-        for entry in self._entries:
-            if entry.url == url:
-                return False
+        if any(entry.url == url for entry in self._entries):
+            return False
         self._entries.append(ProxyEntry(url=url, tier=tier))
-        if len(self._entries) == 1 and self._eviction_task is None:
-            self._eviction_task = asyncio.create_task(self._eviction_loop())
-            if settings.proxy_health_check and self._health_task is None:
-                self._health_task = asyncio.create_task(self._health_check_loop())
+        if len(self._entries) == 1:
+            self._start_loops()
         return True
 
     def remove_proxy(self, url: str) -> bool:
-        """Remove a proxy. Returns True if removed."""
+        """Remove a proxy; False when it is not there."""
         for i, entry in enumerate(self._entries):
             if entry.url == url:
                 self._entries.pop(i)
                 return True
         return False
 
-    def has_premium(self) -> bool:
-        """Whether any residential/mobile-tier proxy is configured."""
-        return any(e.tier == "premium" for e in self._entries)
-
     async def get_proxy(self, premium: bool = False) -> ProxyEntry | None:
-        """Get the next proxy according to the rotation policy.
-
-        ``premium=True`` restricts to residential/mobile-tier proxies (used to
-        escalate on anti-bot blocks); ``False`` uses the standard datacenter tier.
-        Caller MUST call entry.mark_success() or entry.mark_failure() after use.
-        Returns None if no matching proxy is available.
+        """The next healthy proxy of a tier; the caller must mark its success or failure.
+        @param premium bool - use the residential proxies, to get past anti-bot blocks
         """
         async with self._lock:
             if not self._entries:
                 return None
             want_tier = "premium" if premium else "standard"
             offer_limit = settings.proxy_offer_limit
-            candidates = [e for e in self._entries if e.tier == want_tier and not e.should_skip(offer_limit)]
+            tier = [e for e in self._entries if e.tier == want_tier]
+            candidates = [e for e in tier if not e.should_skip(offer_limit)] or [e for e in tier if e.ok]
             if not candidates:
                 return None
             if self._policy == RotationPolicy.RANDOM:
@@ -217,14 +199,19 @@ class ProxyPool:
             elif self._policy == RotationPolicy.LEAST_USED:
                 entry = min(candidates, key=lambda e: e.offered)
             else:
-                entry = self._pick_round_robin(candidates, offer_limit)
+                entry = self._pick_round_robin(candidates)
                 if entry is None:
                     return None
             entry.offered += 1
             entry.recent_offered += 1
             return entry
 
-    def _pick_round_robin(self, candidates: list[ProxyEntry], offer_limit: int) -> ProxyEntry | None:
+    def last_resort(self) -> ProxyEntry | None:
+        """The standard proxy closest to recovery, since going direct would expose the server's address."""
+        standard = [e for e in self._entries if e.tier == "standard"]
+        return min(standard, key=lambda e: e.reanimate_after or 0.0, default=None)
+
+    def _pick_round_robin(self, candidates: list[ProxyEntry]) -> ProxyEntry | None:
         n = len(self._entries)
         for _ in range(n):
             entry = self._entries[self._rotation_index % n]
@@ -237,19 +224,18 @@ class ProxyPool:
         return [e.snapshot() for e in self._entries]
 
     def pool_stats(self) -> dict:
-        active = sum(1 for e in self._entries if e.ok)
-        evicted = sum(1 for e in self._entries if not e.ok)
+        active = sum(e.ok for e in self._entries)
         speeds = [e.speed for e in self._entries if e.ok and e.speed > 0]
         return {
             "total": len(self._entries),
             "active": active,
-            "evicted": evicted,
+            "evicted": len(self._entries) - active,
             "avg_speed": round(sum(speeds) / len(speeds), 4) if speeds else 0.0,
             "policy": self._policy.value,
         }
 
     async def _eviction_loop(self) -> None:
-        """Periodically soft-evict proxies that exceed the failure threshold."""
+        """Every minute, rest the proxies that keep failing."""
         while True:
             await asyncio.sleep(60)
             threshold = settings.proxy_evict_after_failures
@@ -261,7 +247,6 @@ class ProxyPool:
                     logger.info("proxy_evicted", url=redact_url_creds(entry.url), recent_failures=entry.recent_failures)
 
     async def _check_one_proxy(self, entry: ProxyEntry) -> None:
-        """Health-check a single proxy entry."""
         from curl_cffi.requests import AsyncSession
 
         check_url = random.choice(_HEALTH_CHECK_URLS)
@@ -278,12 +263,10 @@ class ProxyPool:
                     entry.mark_failure(backoff_seconds=settings.proxy_backoff_seconds)
                     logger.info("proxy_health_fail", url=redact_url_creds(entry.url), status=resp.status_code, socks=entry.is_socks)
         except Exception as exc:
-            is_timeout = "timeout" in str(exc).lower()
-            entry.mark_failure(is_timeout=is_timeout, backoff_seconds=settings.proxy_backoff_seconds)
+            entry.mark_failure(is_timeout="timeout" in str(exc).lower(), backoff_seconds=settings.proxy_backoff_seconds)
             logger.info("proxy_health_error", url=redact_url_creds(entry.url), error=str(exc), socks=entry.is_socks)
 
     async def _health_check_loop(self) -> None:
-        """Periodically check all proxy health concurrently via IP-check endpoints."""
         while True:
             await asyncio.sleep(settings.proxy_health_check_interval)
             entries = list(self._entries)

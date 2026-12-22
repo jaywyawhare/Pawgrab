@@ -1,13 +1,30 @@
-"""Tests for the proxy pool: ProxyEntry, ProxyPool, and REST API."""
-
 from __future__ import annotations
 
 import time
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
+import pawgrab.dependencies as deps
+from pawgrab.config import settings
+from pawgrab.engine import fetcher
+from pawgrab.engine.fetcher import FetchResult, _pick_proxy, fetch_page
 from pawgrab.engine.proxy_pool import ProxyEntry, ProxyPool, RotationPolicy
+from pawgrab.main import app
+
+
+def _settings(**overrides):
+    defaults = dict(
+        proxy_urls="",
+        proxy_url="",
+        proxy_rotation_policy="round_robin",
+        proxy_health_check=False,
+        proxy_offer_limit=25,
+        proxy_evict_after_failures=3,
+        proxy_backoff_seconds=60,
+    )
+    return patch("pawgrab.engine.proxy_pool.settings", **(defaults | overrides))
 
 
 class TestProxyEntry:
@@ -102,7 +119,6 @@ class TestProxyEntry:
 
 
 class TestProxyPool:
-    @pytest.mark.asyncio
     async def test_add_remove(self):
         pool = ProxyPool()
         assert pool.add_proxy("http://p1:8080") is True
@@ -111,18 +127,15 @@ class TestProxyPool:
         assert pool.remove_proxy("http://p1:8080") is False
         await pool.stop()
 
-    @pytest.mark.asyncio
     async def test_get_proxy_empty(self):
         pool = ProxyPool()
         result = await pool.get_proxy()
         assert result is None
 
-    @pytest.mark.asyncio
     async def test_tiered_proxy_escalation(self):
         pool = ProxyPool()
         pool.add_proxy("http://dc:8080")
         pool.add_proxy("http://res:8080", tier="premium")
-        assert pool.has_premium() is True
 
         std = await pool.get_proxy()
         assert std.url == "http://dc:8080" and std.tier == "standard"
@@ -130,14 +143,11 @@ class TestProxyPool:
         prem = await pool.get_proxy(premium=True)
         assert prem.url == "http://res:8080" and prem.tier == "premium"
 
-    @pytest.mark.asyncio
     async def test_no_premium_returns_none(self):
         pool = ProxyPool()
         pool.add_proxy("http://dc:8080")
-        assert pool.has_premium() is False
         assert await pool.get_proxy(premium=True) is None
 
-    @pytest.mark.asyncio
     async def test_round_robin(self):
         pool = ProxyPool()
         pool._policy = RotationPolicy.ROUND_ROBIN
@@ -151,7 +161,6 @@ class TestProxyPool:
         assert e3.url == "http://p1:8080"
         await pool.stop()
 
-    @pytest.mark.asyncio
     async def test_random_policy(self):
         pool = ProxyPool()
         pool._policy = RotationPolicy.RANDOM
@@ -164,7 +173,6 @@ class TestProxyPool:
         assert len(results) >= 1
         await pool.stop()
 
-    @pytest.mark.asyncio
     async def test_least_used(self):
         pool = ProxyPool()
         pool._policy = RotationPolicy.LEAST_USED
@@ -177,7 +185,6 @@ class TestProxyPool:
         assert {e1.url, e2.url} == {"http://p1:8080", "http://p2:8080"}
         await pool.stop()
 
-    @pytest.mark.asyncio
     async def test_skip_unhealthy(self):
         pool = ProxyPool()
         pool._policy = RotationPolicy.ROUND_ROBIN
@@ -190,7 +197,6 @@ class TestProxyPool:
         assert e.url == "http://p2:8080"
         await pool.stop()
 
-    @pytest.mark.asyncio
     async def test_all_unhealthy_returns_none(self):
         pool = ProxyPool()
         pool.add_proxy("http://p1:8080")
@@ -200,7 +206,6 @@ class TestProxyPool:
         assert result is None
         await pool.stop()
 
-    @pytest.mark.asyncio
     async def test_pool_stats(self):
         pool = ProxyPool()
         pool.add_proxy("http://p1:8080")
@@ -213,7 +218,6 @@ class TestProxyPool:
         assert stats["policy"] == "round_robin"
         await pool.stop()
 
-    @pytest.mark.asyncio
     async def test_snapshot(self):
         pool = ProxyPool()
         pool.add_proxy("http://p1:8080")
@@ -222,16 +226,8 @@ class TestProxyPool:
         assert snap[0]["url"] == "http://p1:8080"
         await pool.stop()
 
-    @pytest.mark.asyncio
     async def test_start_loads_from_settings(self):
-        with patch("pawgrab.engine.proxy_pool.settings") as mock_settings:
-            mock_settings.proxy_urls = "http://a:1,http://b:2"
-            mock_settings.proxy_url = ""
-            mock_settings.proxy_rotation_policy = "random"
-            mock_settings.proxy_health_check = False
-            mock_settings.proxy_offer_limit = 25
-            mock_settings.proxy_evict_after_failures = 3
-            mock_settings.proxy_backoff_seconds = 60
+        with _settings(proxy_urls="http://a:1,http://b:2", proxy_rotation_policy="random"):
             pool = ProxyPool()
             await pool.start()
             assert len(pool._entries) == 2
@@ -239,25 +235,10 @@ class TestProxyPool:
             await pool.stop()
 
 
-@pytest.mark.asyncio
 async def test_proxy_api_add_list_remove_stats():
-    """Test the proxy pool REST endpoints via ASGI client."""
-
-    import pawgrab.dependencies as deps
-
     deps._proxy_pool = None
-    import httpx
 
-    from pawgrab.main import app
-
-    with patch("pawgrab.engine.proxy_pool.settings") as mock_settings:
-        mock_settings.proxy_urls = ""
-        mock_settings.proxy_url = ""
-        mock_settings.proxy_rotation_policy = "round_robin"
-        mock_settings.proxy_health_check = False
-        mock_settings.proxy_offer_limit = 25
-        mock_settings.proxy_evict_after_failures = 3
-        mock_settings.proxy_backoff_seconds = 60
+    with _settings():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             r = await client.post("/proxy/pool", json={"url": "http://proxy1:8080"})
@@ -288,11 +269,7 @@ async def test_proxy_api_add_list_remove_stats():
     await deps.shutdown_proxy_pool()
 
 
-@pytest.mark.asyncio
 async def test_fetch_page_uses_proxy_pool():
-    """fetch_page should get proxy from pool and mark success on result."""
-    from pawgrab.engine.fetcher import FetchResult, fetch_page
-
     mock_entry = ProxyEntry(url="http://pool-proxy:8080")
     mock_pool = AsyncMock()
     mock_pool.get_proxy = AsyncMock(return_value=mock_entry)
@@ -307,11 +284,7 @@ async def test_fetch_page_uses_proxy_pool():
         assert mock_entry.ok is True
 
 
-@pytest.mark.asyncio
 async def test_fetch_page_marks_failure_on_exception():
-    """fetch_page should mark proxy failure when curl raises."""
-    from pawgrab.engine.fetcher import fetch_page
-
     mock_entry = ProxyEntry(url="http://pool-proxy:8080")
     mock_pool = AsyncMock()
     mock_pool.get_proxy = AsyncMock(return_value=mock_entry)
@@ -323,13 +296,39 @@ async def test_fetch_page_marks_failure_on_exception():
         assert mock_entry.failures == 1
 
 
-@pytest.mark.asyncio
 async def test_fetch_page_works_without_proxy_pool():
-    """fetch_page should work fine when proxy_pool is None."""
-    from pawgrab.engine.fetcher import FetchResult, fetch_page
-
     mock_result = FetchResult(html="<html>OK</html>", status_code=200, url="https://example.com")
     with patch("pawgrab.engine.fetcher._fetch_with_curl", new_callable=AsyncMock, return_value=mock_result) as mock_curl:
         _result = await fetch_page("https://example.com")
         call_kwargs = mock_curl.call_args
         assert call_kwargs.kwargs.get("proxy") is None
+
+
+async def test_offer_limit_does_not_leave_the_pool_empty(monkeypatch):
+    """A lone proxy past its limit used to yield None, and the fetch went out directly."""
+    monkeypatch.setattr(settings, "proxy_offer_limit", 2)
+    pool = ProxyPool()
+    pool._entries = [ProxyEntry(url="http://p:1")]
+    assert all([await pool.get_proxy() for _ in range(5)])
+
+
+async def test_unhealthy_proxy_is_reused_instead_of_connecting_directly():
+    pool = ProxyPool()
+    pool._entries = [ProxyEntry(url="http://p:1"), ProxyEntry(url="http://p:2")]
+    pool._entries[1].mark_failure(backoff_seconds=10)
+    pool._entries[0].mark_failure(backoff_seconds=60)
+    assert (await _pick_proxy(pool)).url == "http://p:2"
+    assert (await _pick_proxy(pool, premium=True)).url == "http://p:2"
+
+
+@pytest.mark.parametrize("via_browser,exc,ok", [(False, "ssl", True), (False, "timeout", False), (True, "page", True), (True, "proxy", False)])
+async def test_only_proxy_faults_take_a_proxy_out(via_browser, exc, ok):
+    from curl_cffi.requests.exceptions import SSLError
+
+    error = {"ssl": SSLError("bad cert"), "timeout": TimeoutError("t"), "page": RuntimeError("net::ERR_ABORTED"), "proxy": RuntimeError("net::ERR_PROXY_CONNECTION_FAILED")}[exc]
+    pool = ProxyPool()
+    pool._entries = [ProxyEntry(url="http://p:1")]
+    target = "_fetch_with_browser" if via_browser else "_fetch_with_curl"
+    with patch.object(fetcher, target, AsyncMock(side_effect=error)), patch.object(fetcher.settings, "session_warming", False), pytest.raises(type(error)):
+        await fetcher.fetch_page("https://example.com/", proxy_pool=pool, wait_for_js=via_browser, browser_pool=AsyncMock() if via_browser else None)
+    assert pool._entries[0].ok is ok
