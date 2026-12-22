@@ -1,5 +1,3 @@
-"""Tests for shared SSRF protection."""
-
 from unittest.mock import patch
 
 import pytest
@@ -55,7 +53,6 @@ async def test_assert_public_url_blocks_literal_metadata():
 
 
 async def test_assert_public_url_blocks_dns_rebind():
-
     with patch(
         "pawgrab.utils.url_safety._resolve",
         return_value=["10.1.2.3"],
@@ -77,6 +74,13 @@ async def test_assert_public_url_fails_open_on_resolution_error():
 async def test_disabled_protection_is_noop(monkeypatch):
     monkeypatch.setattr(settings, "ssrf_protection", False)
     await assert_public_url("http://169.254.169.254/")
+
+
+@pytest.mark.parametrize("setting", [("ssrf_protection", False), ("allow_private_urls", True)])
+async def test_file_urls_are_never_fetched(monkeypatch, setting):
+    monkeypatch.setattr(settings, *setting)
+    with pytest.raises(SSRFError):
+        await assert_public_url("file:///etc/passwd")
 
 
 def test_redact_url_creds():

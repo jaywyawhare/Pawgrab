@@ -1,5 +1,4 @@
-"""Tests for rate limiter."""
-
+from pawgrab.utils import rate_limiter
 from pawgrab.utils.rate_limiter import _limiters, get_limiter
 
 
@@ -15,7 +14,6 @@ def test_get_limiter_creates_per_domain():
 
 def test_lru_eviction():
     _limiters.clear()
-    from pawgrab.utils import rate_limiter
 
     old_max = rate_limiter._MAX_DOMAINS
     rate_limiter._MAX_DOMAINS = 3
