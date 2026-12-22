@@ -1,13 +1,10 @@
 # Pawgrab integrations
 
-Thin REST wrappers so Pawgrab drops into automation platforms. Each one targets a
-running Pawgrab API (`$PAWGRAB_URL`) with a Bearer `$PAWGRAB_API_KEY`.
-
 | Platform | Folder | Status |
 |----------|--------|--------|
-| n8n | [`n8n/`](./n8n) | Community node (declarative) |
-| Zapier | [`zapier/`](./zapier) | App manifest (actions + triggers) |
-| Webhooks | use `/schedule` + `engine/webhook.py` | built-in |
+| n8n | [`n8n/`](./n8n) | Community node, installed from source. Not published on npm |
+| Zapier | [`zapier/`](./zapier) | Private app you push to your own Zapier account. Not in the app directory |
+| Webhooks | `webhook_url` on `/crawl`, `/batch/scrape`, `/batch/extract` and `/schedule` | Built in |
 
-All actions are just the documented REST endpoints, so anything the API can do is
-reachable from these integrations.
+Both call a Pawgrab server that you run and send its API key as `Authorization: Bearer <key>`.
+For anything they do not cover, use the platform's own HTTP request step with the [API reference](../docs/api.md).

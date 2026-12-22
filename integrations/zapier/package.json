@@ -1,0 +1,19 @@
+{
+  "name": "pawgrab-zapier",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zapier integration for the Pawgrab web scraping API",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "zapier-platform-core": "19.4.0"
+  },
+  "devDependencies": {
+    "zapier-platform-cli": "19.4.0"
+  }
+}
