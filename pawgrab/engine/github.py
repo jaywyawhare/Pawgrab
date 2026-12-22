@@ -1,14 +1,9 @@
-"""Native GitHub repository reader via the public REST API — no token (unauthenticated rate limit)."""
-
 from __future__ import annotations
 
 from urllib.parse import urlparse
 
-import structlog
-
 from pawgrab.engine.reader_http import reader_get
 
-logger = structlog.get_logger()
 _API_HEADERS = {"Accept": "application/vnd.github+json"}
 _RESERVED_OWNERS = frozenset(
     {"features", "about", "pricing", "settings", "orgs", "marketplace", "explore", "topics", "sponsors", "notifications", "login", "join", "new", "search", "apps", "collections"}
@@ -16,11 +11,7 @@ _RESERVED_OWNERS = frozenset(
 
 
 def parse_repo(url: str) -> tuple[str, str] | None:
-    """Return ``(owner, repo)`` for a github.com repo URL, else ``None``.
-
-    The first path segment is rejected when it is a GitHub feature path
-    (``/settings``, ``/features``, …) rather than a repo owner.
-    """
+    """Return ``(owner, repo)`` for a github.com repository URL, else None."""
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower().rstrip(".")
     if host not in ("github.com", "www.github.com"):
@@ -40,16 +31,17 @@ async def fetch_repo(url: str) -> dict:
     resp = await reader_get(f"https://api.github.com/repos/{owner}/{repo}", headers=_API_HEADERS)
     if resp.status_code == 404:
         raise ValueError(f"repository {owner}/{repo} not found")
-    if resp.status_code == 403:
+    if resp.status_code in (403, 429):
         raise ValueError("GitHub API rate limit exceeded (unauthenticated)")
     if resp.status_code != 200:
         raise ValueError(f"GitHub API returned HTTP {resp.status_code}")
     d = resp.json()
+    owner_info = d.get("owner") or {}
     return {
         "full_name": d.get("full_name"),
         "description": d.get("description"),
-        "owner": (d.get("owner") or {}).get("login"),
-        "owner_type": (d.get("owner") or {}).get("type"),
+        "owner": owner_info.get("login"),
+        "owner_type": owner_info.get("type"),
         "url": d.get("html_url"),
         "homepage": d.get("homepage") or None,
         "language": d.get("language"),

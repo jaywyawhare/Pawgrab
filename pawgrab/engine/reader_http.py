@@ -1,37 +1,17 @@
-"""Shared single-shot fetch for the structured readers: SSRF-guarded, browser-impersonated."""
-
 from __future__ import annotations
-
-from urllib.parse import urljoin
 
 from curl_cffi.requests import AsyncSession
 
-from pawgrab.config import settings
 from pawgrab.engine.antibot import random_impersonate, stealth_headers
-from pawgrab.utils.url_safety import assert_public_url
+from pawgrab.utils.url_safety import REDIRECT_STATUS, get_public
 
-READER_TIMEOUT = 15
-_REDIRECT_STATUS = {301, 302, 303, 307, 308}
+_TIMEOUT = 15
 
 
-async def reader_get(url: str, *, timeout: int = READER_TIMEOUT, cookies: dict | None = None, headers: dict | None = None):
-    """GET a reader target through the stealth stack, re-checking SSRF on every redirect hop.
-
-    curl_cffi's built-in redirect following would skip the SSRF guard, so redirects
-    are followed manually and each hop is validated before it is fetched. Returns the
-    curl_cffi response so callers choose ``.text`` or ``.json()``.
-    """
-    hdrs = stealth_headers()
-    if headers:
-        hdrs.update(headers)
-    async with AsyncSession(impersonate=random_impersonate(), timeout=timeout) as session:
-        current = url
-        for _ in range(settings.max_redirects + 1):
-            await assert_public_url(current)
-            resp = await session.get(current, headers=hdrs, cookies=cookies, timeout=timeout, allow_redirects=False)
-            location = resp.headers.get("location")
-            if resp.status_code in _REDIRECT_STATUS and location:
-                current = urljoin(current, location)
-                continue
-            return resp
+async def reader_get(url: str, *, cookies: dict | None = None, headers: dict | None = None):
+    """GET through the stealth stack, checking every redirect hop against the SSRF guard."""
+    async with AsyncSession(impersonate=random_impersonate(), timeout=_TIMEOUT) as session:
+        resp = await get_public(session, url, headers={**stealth_headers(), **(headers or {})}, cookies=cookies, timeout=_TIMEOUT)
+    if resp.status_code in REDIRECT_STATUS and resp.headers.get("location"):
         raise ValueError("too many redirects")
+    return resp

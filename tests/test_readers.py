@@ -1,18 +1,16 @@
-"""Tests for the capability doctor, YouTube transcript, RSS/Atom feed, Reddit, GitHub, and URL auto-routing."""
-
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from pawgrab.config import settings
 from pawgrab.engine.diagnostics import run_diagnostics
-from pawgrab.engine.feed import _parse_atom, _parse_rss
+from pawgrab.engine.feed import _parse_atom, _parse_rss, fetch_feed
 from pawgrab.engine.github import parse_repo
 from pawgrab.engine.platform import detect_platform
 from pawgrab.engine.reddit import _comments, _json_url, is_reddit
 from pawgrab.engine.transcript import _extract_json_object, _parse_timedtext, _pick_track, extract_video_id
+from pawgrab.utils.url_safety import SSRFError
 from pawgrab.utils.xmlsafe import safe_fromstring
-
-# --- capability doctor ---
 
 
 def test_doctor_shape_and_counts():
@@ -24,8 +22,6 @@ def test_doctor_shape_and_counts():
 
 
 def test_doctor_llm_key_flips_to_ok(monkeypatch):
-    from pawgrab.config import settings
-
     monkeypatch.setattr(settings, "llm_provider", "openai")
     monkeypatch.setattr(settings, "openai_api_key", "")
     assert run_diagnostics()["capabilities"]["llm"]["status"] == "off"
@@ -34,15 +30,11 @@ def test_doctor_llm_key_flips_to_ok(monkeypatch):
 
 
 def test_doctor_ollama_is_warn_not_ok(monkeypatch):
-    from pawgrab.config import settings
-
     monkeypatch.setattr(settings, "llm_provider", "ollama")
     assert run_diagnostics()["capabilities"]["llm"]["status"] == "warn"
 
 
 def test_doctor_s3_without_creds_degrades(monkeypatch):
-    from pawgrab.config import settings
-
     monkeypatch.setattr(settings, "storage_backend", "s3")
     monkeypatch.setattr(settings, "s3_bucket", "")
     report = run_diagnostics()
@@ -50,22 +42,16 @@ def test_doctor_s3_without_creds_degrades(monkeypatch):
     assert report["status"] == "degraded"
 
 
-# --- platform detection ---
-
-
 def test_detect_platform():
     assert detect_platform("https://youtu.be/dQw4w9WgXcQ") == "youtube"
     assert detect_platform("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "youtube"
-    assert detect_platform("https://youtube.com/@channel") == "web"  # not a video
+    assert detect_platform("https://youtube.com/@channel") == "web"
     assert detect_platform("https://www.reddit.com/r/python/comments/abc/t/") == "reddit"
     assert detect_platform("https://github.com/psf/requests") == "github"
-    assert detect_platform("https://github.com/features/actions") == "web"  # reserved, not a repo
+    assert detect_platform("https://github.com/features/actions") == "web"
     assert detect_platform("https://blog.example.com/feed") == "feed"
     assert detect_platform("https://example.com/atom.xml") == "feed"
     assert detect_platform("https://example.com/article") == "web"
-
-
-# --- reader_get redirect SSRF guard ---
 
 
 class _FakeResp:
@@ -93,8 +79,6 @@ def _fake_session(responses):
 
 
 async def test_reader_get_revalidates_redirect_target():
-    from pawgrab.utils.url_safety import SSRFError
-
     redirect = _FakeResp(302, {"location": "http://169.254.169.254/latest/meta-data/"})
     with patch("pawgrab.engine.reader_http.AsyncSession", _fake_session([redirect])):
         from pawgrab.engine.reader_http import reader_get
@@ -112,9 +96,6 @@ async def test_reader_get_follows_public_redirect():
         resp = await reader_get("https://example.com/start")
     assert resp.status_code == 200
     assert resp.text == "body"
-
-
-# --- reddit ---
 
 
 def test_reddit_detection_and_json_url():
@@ -146,18 +127,12 @@ def test_reddit_comments_flatten_nested_and_skip_non_t1():
     assert out[0]["replies"][0]["author"] == "b"
 
 
-# --- github ---
-
-
 def test_github_parse_repo():
     assert parse_repo("https://github.com/psf/requests") == ("psf", "requests")
     assert parse_repo("https://github.com/psf/requests.git/tree/main") == ("psf", "requests")
-    assert parse_repo("https://github.com/settings/profile") is None  # reserved owner
+    assert parse_repo("https://github.com/settings/profile") is None
     assert parse_repo("https://github.com/") is None
     assert parse_repo("https://example.com/a/b") is None
-
-
-# --- transcript helpers ---
 
 
 def test_extract_video_id():
@@ -178,19 +153,16 @@ def test_pick_track_prefers_manual_then_language():
         {"languageCode": "en", "kind": "asr", "baseUrl": "a"},
         {"languageCode": "es", "baseUrl": "b"},
     ]
-    assert _pick_track(tracks, None)["baseUrl"] == "b"  # manual beats asr
-    assert _pick_track(tracks, ["en"])["baseUrl"] == "a"  # requested language wins
+    assert _pick_track(tracks, None)["baseUrl"] == "b"
+    assert _pick_track(tracks, ["en"])["baseUrl"] == "a"
     assert _pick_track([], None) is None
 
 
 def test_parse_timedtext():
     xml = '<transcript><text start="0" dur="1.5">hi &amp; bye</text><text start="1.5" dur="2">  </text><text start="3.5" dur="1">next</text></transcript>'
     segs = _parse_timedtext(xml)
-    assert len(segs) == 2  # blank entry dropped
+    assert len(segs) == 2
     assert segs[0] == {"start": 0.0, "duration": 1.5, "text": "hi & bye"}
-
-
-# --- feed parsing ---
 
 
 def test_parse_rss():
@@ -214,9 +186,6 @@ def test_parse_atom_link_and_author():
     assert feed["type"] == "atom"
     assert feed["items"][0]["link"] == "http://a/1"
     assert feed["items"][0]["author"] == "me"
-
-
-# --- API endpoints ---
 
 
 async def test_capabilities_endpoint(client):
@@ -328,3 +297,79 @@ async def test_read_routes_github(client):
     data = resp.json()
     assert data["kind"] == "github"
     assert data["github"]["full_name"] == "psf/requests"
+
+
+async def _feed(content, content_type="application/xml", url="https://e.com/blog/feed"):
+    response = _FakeResp(200, {"content-type": content_type}, content.decode("utf-8", "replace"))
+    response.content, response.url = content, url
+    with patch("pawgrab.engine.feed.reader_get", new_callable=AsyncMock, return_value=response):
+        return await fetch_feed(url)
+
+
+async def test_rss_1_0_items_beside_the_channel():
+    feed = await _feed(
+        b'<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        b'<channel><title>C</title></channel><item rdf:about="urn:1"><title>I</title><link>http://e.com/1</link><dc:date>2026-01-01</dc:date></item></rdf:RDF>'
+    )
+    assert feed["title"] == "C"
+    assert feed["items"][0] == {"title": "I", "link": "http://e.com/1", "published": "2026-01-01", "summary": None, "id": "urn:1", "author": None}
+
+
+async def test_feed_declared_encoding_leading_space_and_loose_entities():
+    feed = await _feed(
+        '\n<?xml version="1.0" encoding="iso-8859-1"?><rss><channel><title>Café&nbsp;R&D</title><item><title>A</title>'
+        "<guid>http://e.com/?a=1&amp;copy=2</guid><description>&lt;p&gt;Use &amp;lt;div&amp;gt;&lt;/p&gt;</description></item></channel></rss>".encode("latin-1")
+    )
+    assert feed["title"].startswith("Café\xa0R")
+    assert feed["items"][0]["link"] == "http://e.com/?a=1&copy=2"
+    assert feed["items"][0]["summary"] == "<p>Use &lt;div&gt;</p>"
+
+
+async def test_atom_relative_links_and_xhtml_title():
+    feed = await _feed(
+        b'<feed xmlns="http://www.w3.org/2005/Atom"><title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">My <b>Blog</b></div></title>'
+        b'<entry><title>E</title><link href="/p/1"/></entry></feed>'
+    )
+    assert feed["title"] == "My Blog"
+    assert feed["items"][0]["link"] == "https://e.com/p/1"
+
+
+async def test_unparsable_feed_is_a_value_error():
+    with pytest.raises(ValueError):
+        await _feed(b"plain text")
+
+
+def test_pick_track_does_not_confuse_language_prefixes():
+    tracks = [
+        {"languageCode": "fil", "baseUrl": "a"},
+        {"languageCode": "en-GB", "baseUrl": "b"},
+        {"languageCode": "en", "baseUrl": "c"},
+        {"languageCode": "fi", "kind": "asr", "baseUrl": "d"},
+    ]
+    assert _pick_track(tracks, ["fi"])["baseUrl"] == "d"
+    assert _pick_track(tracks, ["en"])["baseUrl"] == "c"
+    assert _pick_track(tracks[:2], ["en-US"])["baseUrl"] == "b"
+
+
+def test_video_id_needs_its_own_parameter():
+    assert extract_video_id("https://www.youtube.com/watch?rev=AAAAAAAAAAA&v=abc123DEF_X") == "abc123DEF_X"
+    assert extract_video_id("https://youtu.be/abc123DEF_XY") is None
+
+
+def test_reddit_comment_cap_covers_the_whole_tree():
+    def replies(depth):
+        return {"data": {"children": [{"kind": "t1", "data": {"body": "a &amp; b", "replies": replies(depth - 1) if depth else ""}} for _ in range(8)]}}
+
+    def count(nodes):
+        return sum(1 + count(node["replies"]) for node in nodes)
+
+    comments = _comments(replies(3))
+    assert count(comments) == 200
+    assert len(comments) == 8
+    assert comments[0]["body"] == "a & b"
+
+
+def test_reddit_url_for_short_links_and_listings():
+    assert _json_url("https://redd.it/abc123") == "https://www.reddit.com/comments/abc123.json"
+    assert _json_url("https://www.reddit.com/r/python/?t=day", limit=80) == "https://www.reddit.com/r/python.json?t=day&limit=80"
+    assert _json_url("https://www.reddit.com/r/python/comments/abc/t/", limit=80) == "https://www.reddit.com/r/python/comments/abc/t.json"

@@ -1,5 +1,3 @@
-"""Classify a URL to the structured reader that fits it, else fall back to generic scrape."""
-
 from __future__ import annotations
 
 from urllib.parse import urlparse
@@ -14,18 +12,16 @@ _FEED_SUFFIXES = (".rss", ".atom", ".xml")
 
 
 def _is_youtube_video(url: str) -> bool:
-    """True for a YouTube host that also carries a parseable video id."""
     return host_matches(url, *_YT_HOSTS) and extract_video_id(url) is not None
 
 
 def _is_feed(url: str) -> bool:
-    """True when the URL path looks like an RSS/Atom feed by suffix or hint segment."""
     path = urlparse(url).path.lower()
     return path.endswith(_FEED_SUFFIXES) or any(h in path for h in _FEED_HINTS)
 
 
 def detect_platform(url: str) -> str:
-    """Return ``"youtube"``, ``"reddit"``, ``"github"``, ``"feed"``, or ``"web"`` for the given URL."""
+    """Kind of site a URL points to: youtube, reddit, github, feed or web."""
     if _is_youtube_video(url):
         return "youtube"
     if is_reddit(url):

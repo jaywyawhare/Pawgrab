@@ -1,30 +1,23 @@
-"""Native YouTube transcript extraction via the caption (timedtext) track.
-
-No audio download, no ffmpeg, no Whisper: fetch the watch page, read the player
-response's ``captionTracks``, then fetch and parse that track's timedtext XML.
-"""
-
 from __future__ import annotations
 
 import html
 import re
 
-import structlog
+import orjson
 
 from pawgrab.engine.reader_http import reader_get
 from pawgrab.utils.xmlsafe import safe_fromstring
 
-logger = structlog.get_logger()
 _YT_HOSTS = ("youtube.com", "youtu.be")
 _CONSENT_COOKIE = {"CONSENT": "YES+1"}
 _VIDEO_ID_RES = (
-    re.compile(r"(?:v=|/shorts/|/embed/|/live/)([0-9A-Za-z_-]{11})"),
-    re.compile(r"youtu\.be/([0-9A-Za-z_-]{11})"),
+    re.compile(r"(?:[?&]v=|/shorts/|/embed/|/live/|/v/)([0-9A-Za-z_-]{11})(?![0-9A-Za-z_-])"),
+    re.compile(r"youtu\.be/([0-9A-Za-z_-]{11})(?![0-9A-Za-z_-])"),
 )
 
 
 def extract_video_id(url: str) -> str | None:
-    """Pull the 11-char video id from any watch/shorts/embed/youtu.be URL."""
+    """The 11-character video id in a watch, shorts, embed, live or youtu.be URL."""
     for pat in _VIDEO_ID_RES:
         m = pat.search(url)
         if m:
@@ -33,7 +26,7 @@ def extract_video_id(url: str) -> str | None:
 
 
 def _extract_json_object(text: str, marker: str) -> str | None:
-    """Return the brace-balanced JSON object that follows ``marker`` in ``text``."""
+    """The brace-balanced JSON object that follows *marker* in *text*."""
     start = text.find(marker)
     if start == -1:
         return None
@@ -62,20 +55,19 @@ def _extract_json_object(text: str, marker: str) -> str | None:
 
 
 def _pick_track(tracks: list[dict], languages: list[str] | None) -> dict | None:
-    """Choose a caption track: requested language first, manual over auto-generated (asr)."""
+    """Choose a caption track: requested language first, exact over regional match, manual over auto-generated."""
     if not tracks:
         return None
     ordered = sorted(tracks, key=lambda t: t.get("kind") == "asr")
-    if languages:
-        for lang in languages:
-            for t in ordered:
-                if t.get("languageCode", "").startswith(lang):
-                    return t
+    for lang in languages or ():
+        primary = lang.lower().split("-")[0]
+        same = [t for t in ordered if t.get("languageCode", "").lower().split("-")[0] == primary]
+        if same:
+            return next((t for t in same if t["languageCode"].lower() == lang.lower()), same[0])
     return ordered[0]
 
 
 def _parse_timedtext(xml_text: str) -> list[dict]:
-    """Parse timedtext ``<text start= dur=>`` entries into segments."""
     root = safe_fromstring(xml_text)
     segments: list[dict] = []
     for node in root.findall("text"):
@@ -93,14 +85,9 @@ def _parse_timedtext(xml_text: str) -> list[dict]:
 
 
 async def fetch_transcript(url: str, *, languages: list[str] | None = None) -> dict:
-    """Fetch a YouTube transcript. Returns video_id, title, language, segments, and joined text.
-
-    Sends a ``CONSENT`` cookie to skip YouTube's EU consent interstitial, which
-    otherwise hides the player response. Raises ``ValueError`` when the URL is
-    not a video or the video has no captions.
+    """Fetch a YouTube transcript as segments and joined text. Raises ``ValueError`` when there is none.
+    @param languages list[str] - preferred caption languages, best first
     """
-    import orjson
-
     video_id = extract_video_id(url)
     if not video_id:
         raise ValueError("not a recognizable YouTube video URL")
