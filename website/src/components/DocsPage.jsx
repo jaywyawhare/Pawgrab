@@ -43,7 +43,6 @@ const DOC_SECTIONS = [
     title: 'API Reference',
     items: [
       { slug: 'api', label: 'API Endpoints' },
-      { slug: 'firecrawl-compat', label: 'Firecrawl Compatibility' },
       { slug: 'mcp', label: 'MCP Server' },
       { slug: 'cli', label: 'CLI' },
     ],

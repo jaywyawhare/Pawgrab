@@ -16,7 +16,7 @@ from pawgrab.models.search import SearchRequest, SearchResponse
 
 logger = structlog.get_logger()
 router = APIRouter(tags=["Search"])
-SEARCH_CONCURRENCY = 5
+_SEARCH_CONCURRENCY = 5
 
 
 def _host_matches_domain(host: str, domain: str) -> bool:
@@ -89,7 +89,7 @@ async def search(req: SearchRequest):
         return SearchResponse(success=True, query=req.query, results=[], total=0, **serp_fields)
     pool, proxy_pool = await try_browser_pool(), await try_proxy_pool()
     use_index = req.prefer_index and req.formats == [OutputFormat.MARKDOWN]
-    sem = asyncio.Semaphore(SEARCH_CONCURRENCY)
+    sem = asyncio.Semaphore(_SEARCH_CONCURRENCY)
 
     async def _scrape_one(url: str) -> ScrapeResponse | None:
         async with sem:

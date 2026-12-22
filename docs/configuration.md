@@ -170,7 +170,7 @@ Each successful result is saved as one JSON file with the content the API return
 
 | Folder | One file for |
 |---|---|
-| `scrape/` | Each scrape, also those made by `/search` and the Firecrawl routes. Results served from the cache are not saved again. |
+| `scrape/` | Each scrape, also those made by `/search`. Results served from the cache are not saved again. |
 | `crawl/`, `batch/`, `batch_extract/` | Each URL of a job. The name starts with the job ID. |
 
 Not saved: scrapes that sent cookies, a session, page actions, a user name in the URL, or any header other than `Accept`, `Accept-Language`, `Referer` and `User-Agent`, because their pages may hold account data.

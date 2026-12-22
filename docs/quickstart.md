@@ -130,4 +130,3 @@ curl -X POST http://localhost:8000/agent \
 - [Extraction Guide](extraction.md): Structured data with or without a language model
 - [API Reference](api.md): Every endpoint
 - [Configuration](configuration.md): Every environment variable
-- [Firecrawl compatibility](firecrawl-compat.md): Use the official Firecrawl SDKs with Pawgrab

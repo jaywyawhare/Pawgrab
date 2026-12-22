@@ -64,7 +64,7 @@ async def test_non_ascii_key_is_rejected_not_a_crash(guarded):
 
 @pytest.mark.parametrize(
     "path",
-    ["/health/../metrics", "//metrics", "/health/", "/docs/../usage", "/dead-letters", "/usage", "/health/capabilities", "/v2/scrape", "/crawl/abcdefabcdef/stream", "/dashboard/"],
+    ["/health/../metrics", "//metrics", "/health/", "/docs/../usage", "/dead-letters", "/usage", "/health/capabilities", "/crawl/abcdefabcdef/stream", "/dashboard/"],
 )
 async def test_only_the_exact_public_paths_skip_auth(guarded, path):
     assert (await guarded.get(path)).status_code == 401
@@ -106,7 +106,7 @@ async def test_usage_tracking_is_bounded_by_routes_and_valid_clients(guarded, mo
     assert set(summary["endpoints"]) == {"/usage/{client_key}", "unmatched"}
 
 
-@pytest.mark.parametrize("path", ["/parse", "/crawl", "/v2/scrape"])
+@pytest.mark.parametrize("path", ["/parse", "/crawl"])
 @pytest.mark.parametrize("declared", [True, False])
 async def test_oversized_bodies_are_refused(client, monkeypatch, path, declared):
     monkeypatch.setattr(settings, "max_request_body_bytes", 1000)

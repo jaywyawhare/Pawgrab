@@ -116,7 +116,6 @@ patchright install chromium
 | `/map` | POST | Discover URLs from sitemap |
 | `/proxy/pool` | POST/GET | Manage proxy pool |
 | `/index/search` | POST | Search pages already scraped |
-| `/v2/*` | | [Firecrawl-compatible routes](firecrawl-compat.md) |
 | `/health` | GET | Health check (API, Redis, browser pool, memory) |
 | `/status` | GET | Service info and version |
 

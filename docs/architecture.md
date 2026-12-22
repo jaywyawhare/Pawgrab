@@ -84,10 +84,6 @@ The `/search` endpoint scrapes search results in parallel using `asyncio.gather`
 
 `/batch/extract` runs in the worker. For each URL it either sends the page as Markdown to the language model, or applies CSS selectors, XPath or a regular expression to the HTML.
 
-## Firecrawl routes
-
-`api/firecrawl_compat.py` translates `/v2` requests into the same functions the native routes use, and the results back into Firecrawl's format. Authentication, rate limits, idempotency and URL checks are shared. See [Firecrawl compatibility](firecrawl-compat.md).
-
 ## Proxy Pool
 
 Configured via env vars or the `/proxy` API at runtime. Rotation policies: round-robin, random, least-used. Health checks run at configurable intervals. Proxies are soft-evicted after N failures with backoff cooldown. Per-proxy metrics track success rate, EMA speed, and failure counts.

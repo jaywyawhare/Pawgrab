@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import structlog
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from pawgrab._version import __version__
-from pawgrab.api import agent, batch, crawl, firecrawl_compat, health, index, interact, map, parse, proxy, reader, schedule, scrape, search, session
+from pawgrab.api import agent, batch, crawl, health, index, interact, map, parse, proxy, reader, schedule, scrape, search, session
 from pawgrab.api import metrics as metrics_api
 from pawgrab.config import settings
 from pawgrab.dependencies import shutdown_browser_pool, shutdown_proxy_pool
@@ -123,15 +123,6 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 class APIKeyMiddleware(BaseHTTPMiddleware):
     SKIP_PATHS = {"/health", "/status", "/dashboard", "/docs", "/openapi.json", "/redoc"}
 
-    async def __call__(self, scope, receive, send):
-        """Check the key of a WebSocket, sent as a header or a subprotocol."""
-        if scope["type"] == "websocket" and settings.api_key:
-            ws = WebSocket(scope, receive, send)
-            if not any(is_api_key(token) for token in (bearer_token(ws), *scope.get("subprotocols", []))):
-                await firecrawl_compat.refuse_watcher(ws, "Invalid or missing API key")
-                return
-        await super().__call__(scope, receive, send)
-
     async def dispatch(self, request: Request, call_next):
         """Require the API key, except on public paths and open deployments."""
         if not settings.api_key:
@@ -139,20 +130,6 @@ class APIKeyMiddleware(BaseHTTPMiddleware):
         if request.scope["path"] in self.SKIP_PATHS or is_api_key(bearer_token(request)):
             return await call_next(request)
         return _error(request, 401, ErrorCode.INVALID_API_KEY, "Invalid or missing API key")
-
-
-class RateLimitMiddleware(APIRateLimitMiddleware):
-    async def __call__(self, scope, receive, send):
-        """Apply the rate limit to WebSocket handshakes too."""
-        if scope["type"] == "websocket":
-            ws = WebSocket(scope, receive, send)
-            limiter = await self._get_limiter(self._get_client_key(ws))
-            if not limiter.has_capacity():
-                await firecrawl_compat.accept_watcher(ws)
-                await ws.close(1013, "Rate limit exceeded")
-                return
-            await limiter.acquire()
-        await super().__call__(scope, receive, send)
 
 
 def _error(request: Request, status: int, code: ErrorCode, message: str, details: str | None = None, headers=None) -> JSONResponse:
@@ -198,7 +175,7 @@ def create_app() -> FastAPI:
     app.add_middleware(BodySizeLimitMiddleware)
     if settings.api_key:
         app.add_middleware(APIKeyMiddleware)
-    app.add_middleware(RateLimitMiddleware, rpm=settings.api_rate_limit_rpm)
+    app.add_middleware(APIRateLimitMiddleware, rpm=settings.api_rate_limit_rpm)
     app.add_middleware(RequestIDMiddleware)
     app.add_middleware(GZipMiddleware, minimum_size=1000)
 
@@ -211,7 +188,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    for module in (health, scrape, interact, crawl, agent, index, batch, map, search, parse, reader, proxy, session, metrics_api, schedule, firecrawl_compat):
+    for module in (health, scrape, interact, crawl, agent, index, batch, map, search, parse, reader, proxy, session, metrics_api, schedule):
         app.include_router(module.router)
     package_dir = Path(__file__).resolve().parent
     dashboard_page = next((p for base in (package_dir, package_dir.parent) if (p := base / "dashboard" / "index.html").is_file()), None)

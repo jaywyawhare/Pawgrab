@@ -49,7 +49,6 @@
 - `pawgrab init` creates `.env` and prints an MCP client config
 - Skills catalog ([skills/](skills/)) and n8n/Zapier integrations ([integrations/](integrations/))
 - Python and TypeScript SDKs, plus an OpenAPI schema for other languages ([sdk/](sdk/))
-- Firecrawl v2-compatible routes: use the official Firecrawl SDKs by changing the API URL ([docs/firecrawl-compat.md](docs/firecrawl-compat.md))
 
 ## Benchmarks
 

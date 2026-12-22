@@ -13,7 +13,7 @@ from pawgrab.models.common import ErrorResponse
 from pawgrab.queue import manager
 
 logger = structlog.get_logger()
-IDEMPOTENT_PATHS = {"/crawl", "/batch/scrape", "/batch/extract", "/v2/crawl", "/v2/batch/scrape"}
+IDEMPOTENT_PATHS = {"/crawl", "/batch/scrape", "/batch/extract"}
 _CACHE_TTL = 86400
 _INFLIGHT_TTL = 300
 _MAX_KEY_LENGTH = 255
@@ -40,7 +40,7 @@ class IdempotencyMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.method != "POST" or request.scope["path"] not in IDEMPOTENT_PATHS:
             return await call_next(request)
-        idem_key = request.headers.get("Idempotency-Key") or request.headers.get("x-idempotency-key")
+        idem_key = request.headers.get("Idempotency-Key")
         if not idem_key:
             return await call_next(request)
         if len(idem_key) > _MAX_KEY_LENGTH:

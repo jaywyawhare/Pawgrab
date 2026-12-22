@@ -12,7 +12,6 @@
 - [Configuration](configuration.md): Every environment variable
 - [Deployment](deployment.md): Docker Compose (API + worker + Redis)
 - [CLI](cli.md): pawgrab scrape / agent / serve / mcp / init / doctor
-- [Firecrawl compatibility](firecrawl-compat.md): Use the official Firecrawl SDKs with Pawgrab
 - [Architecture](architecture.md): Engine internals
 
 ## Endpoints
@@ -27,7 +26,6 @@
 - POST /index/search: Search the content index of already-scraped pages (no live fetch)
 - POST /batch/scrape: Batch scrape job for up to 100 URLs (poll GET /batch/{job_id})
 - POST /batch/extract: Batch structured extraction with an LLM, CSS, XPath or regex
-- /v2/scrape, /v2/crawl, /v2/batch/scrape, /v2/map, /v2/search: Firecrawl v2 compatible routes
 - GET /health: Component health (ok/degraded; unhealthy is a 503)
 
 ## Optional

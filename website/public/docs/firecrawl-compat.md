@@ -1,1 +1,0 @@
-../../../docs/firecrawl-compat.md

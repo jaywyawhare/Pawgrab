@@ -26,6 +26,3 @@ python -m pawgrab.openapi > sdk/openapi.json
 
 CI (`.github/workflows/sdks.yml`) fails when `openapi.json` is out of date, scrapes a page with
 the Python SDK and type-checks the TypeScript SDK.
-
-Existing code that uses the official Firecrawl SDK can also talk to Pawgrab: see
-[docs/firecrawl-compat.md](../docs/firecrawl-compat.md).

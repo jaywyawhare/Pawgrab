@@ -83,17 +83,6 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    # Job watchers of the Firecrawl-compatible API use WebSockets
-    location /v2/ {
-        proxy_pass http://pawgrab;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
     # SSE streaming support
     location ~ ^/crawl/.*/stream$ {
         proxy_pass http://pawgrab;
