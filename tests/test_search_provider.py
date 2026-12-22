@@ -1,7 +1,10 @@
-"""Tests for the vendored-in meta-search engine (native SERP scraping + merge)."""
-
+import asyncio
+import base64
+import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from pawgrab.config import Settings
 from pawgrab.engine.search_provider import (
     EngineResult,
     SearchParams,
@@ -10,6 +13,7 @@ from pawgrab.engine.search_provider import (
     _ddg_real_url,
     _engine_bing,
     _engine_duckduckgo,
+    _engine_google,
     _engine_mojeek,
     _engine_yahoo,
     _fetch_instant_answers,
@@ -22,6 +26,7 @@ from pawgrab.engine.search_provider import (
     search,
     search_structured,
     search_web,
+    settings,
 )
 
 
@@ -47,8 +52,6 @@ def test_ddg_real_url_decodes_redirect():
 
 
 def test_bing_real_url_decodes_ck_redirect():
-    import base64
-
     target = "https://decoded.example/page"
     token = "a1" + base64.urlsafe_b64encode(target.encode()).decode().rstrip("=")
     assert _bing_real_url(f"https://www.bing.com/ck/a?u={token}") == target
@@ -211,6 +214,7 @@ def test_select_engines_news_only_bing():
 async def test_search_web_returns_urls():
     with patch("pawgrab.engine.search_provider.settings") as s:
         s.search_provider = "duckduckgo"
+        s.model_fields_set = {"search_provider"}
         s.google_search_api_key = ""
         s.search_engine_timeout = 12.0
         s.search_instant_answers = False
@@ -251,14 +255,13 @@ async def test_search_envelope_full_shape():
 
 
 async def test_search_engine_timeout_reported_unresponsive():
-    import asyncio
-
     async def _slow(*a, **k):
         await asyncio.sleep(1)
         return EngineResult()
 
     with patch("pawgrab.engine.search_provider.settings") as s:
         s.search_provider = "duckduckgo"
+        s.model_fields_set = {"search_provider"}
         s.google_search_api_key = ""
         s.search_engine_timeout = 0.01
         s.search_instant_answers = False
@@ -275,6 +278,7 @@ def test_search_result_dataclass_defaults():
 async def test_search_structured_is_results_list():
     with patch("pawgrab.engine.search_provider.settings") as s:
         s.search_provider = "duckduckgo"
+        s.model_fields_set = {"search_provider"}
         s.google_search_api_key = ""
         s.search_engine_timeout = 12.0
         s.search_instant_answers = False
@@ -285,3 +289,127 @@ async def test_search_structured_is_results_list():
         ):
             items = await search_structured("q")
     assert items[0]["link"] == "https://a.com" and items[0]["position"] == 1
+
+
+def test_ddg_target_is_decoded_once_and_ads_dropped():
+    href = "//duckduckgo.com/l/?uddg=https%3A%2F%2Fx.example%2F%3Fq%3Da%2526b&rut=1"
+    assert _ddg_real_url(href) == "https://x.example/?q=a%26b"
+    assert _ddg_real_url("https://duckduckgo.com/y.js?ad_domain=shop.example") is None
+
+
+def test_bing_redirect_to_relative_target_is_dropped():
+    token = "a1" + base64.urlsafe_b64encode(b"/images/search?q=x").decode().rstrip("=")
+    assert _bing_real_url(f"https://www.bing.com/ck/a?u={token}") is None
+
+
+def test_merge_counts_one_vote_per_engine():
+    merged = _merge({"yahoo": [_r("https://dup.example/", "D", "")] * 3 + [_r("https://b.example/", "B", "")]})
+    assert merged[0].positions == [1]
+    assert merged[1].positions == [2]
+
+
+async def test_google_pages_do_not_skip_results(monkeypatch):
+    monkeypatch.setattr(settings, "google_search_api_key", "k")
+    session = _json_session({"items": []})
+    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=session):
+        await _engine_google("q", 20, SearchParams(page=2))
+    sent = session.get.await_args.kwargs["params"]
+    assert (sent["num"], sent["start"]) == (10, 11)
+
+
+async def test_bing_year_filter_is_applied():
+    session = _session_returning("<html></html>")
+    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=session):
+        await _engine_bing("q", 5, SearchParams(time_range="year"))
+    assert "ez5_" in session.get.await_args.kwargs["params"]["filters"]
+
+
+async def test_correction_survives_empty_results_and_slow_instant_answers():
+    async def _slow(query):
+        await asyncio.sleep(5)
+
+    with patch("pawgrab.engine.search_provider.settings") as s:
+        s.search_provider = "bing"
+        s.google_search_api_key = ""
+        s.search_engine_timeout = 0.05
+        with (
+            patch("pawgrab.engine.search_provider._engine_bing", new_callable=AsyncMock, return_value=EngineResult(corrections=["python"])),
+            patch("pawgrab.engine.search_provider._fetch_instant_answers", _slow),
+        ):
+            env = await asyncio.wait_for(search("pyhton"), 1)
+    assert env["corrections"] == ["python"]
+    assert env["answers"] == []
+
+
+def _search_settings(monkeypatch, explicit=None, google=False, timeout=12.0):
+    s = SimpleNamespace(
+        search_provider=explicit or "duckduckgo",
+        model_fields_set={"search_provider"} if explicit else set(),
+        google_search_api_key="k" if google else "",
+        google_search_cx="cx" if google else "",
+        search_engine_timeout=timeout,
+        search_instant_answers=False,
+    )
+    monkeypatch.setattr("pawgrab.engine.search_provider.settings", s)
+
+
+def _engines(monkeypatch, **results):
+    called = []
+
+    def stub(name):
+        async def engine(query, num_results, params):
+            called.append(name)
+            url = results.get(name)
+            return EngineResult(results=[_r(url, name, "")] if url else [])
+
+        return engine
+
+    for name in ("google", "bing", "brave", "mojeek", "startpage", "yahoo", "duckduckgo"):
+        monkeypatch.setattr(f"pawgrab.engine.search_provider._engine_{name}", stub(name))
+    return called
+
+
+async def test_default_provider_falls_back_when_blocked(monkeypatch):
+    _search_settings(monkeypatch)
+    called = _engines(monkeypatch, brave="https://b.com", mojeek="https://m.com")
+    env = await search("q")
+    assert called == ["duckduckgo", "bing", "brave"]
+    assert env["served_by"] == ["brave"]
+    assert env["unresponsive_engines"] == ["duckduckgo", "bing"]
+    assert [r["link"] for r in env["results"]] == ["https://b.com"]
+
+
+async def test_configured_google_is_the_first_fallback(monkeypatch):
+    _search_settings(monkeypatch, google=True)
+    called = _engines(monkeypatch, google="https://g.com")
+    assert (await search("q"))["served_by"] == ["google"]
+    assert called == ["duckduckgo", "google"]
+
+
+async def test_chosen_provider_is_never_replaced(monkeypatch):
+    _search_settings(monkeypatch, explicit="duckduckgo")
+    called = _engines(monkeypatch, bing="https://b.com")
+    env = await search("q")
+    assert called == ["duckduckgo"]
+    assert env["results"] == [] and env["served_by"] == []
+
+
+async def test_fallback_has_its_own_short_time_limit(monkeypatch):
+    _search_settings(monkeypatch, timeout=0.2)
+    _engines(monkeypatch)
+
+    async def hang(*a):
+        await asyncio.sleep(30)
+
+    for name in ("bing", "brave", "mojeek"):
+        monkeypatch.setattr(f"pawgrab.engine.search_provider._engine_{name}", hang)
+    started = time.monotonic()
+    assert (await search("q"))["results"] == []
+    assert time.monotonic() - started < 1
+
+
+def test_settings_know_whether_the_provider_was_chosen(monkeypatch):
+    monkeypatch.delenv("PAWGRAB_SEARCH_PROVIDER", raising=False)
+    assert "search_provider" not in Settings(_env_file=None).model_fields_set
+    monkeypatch.setenv("PAWGRAB_SEARCH_PROVIDER", "duckduckgo")
+    assert "search_provider" in Settings(_env_file=None).model_fields_set

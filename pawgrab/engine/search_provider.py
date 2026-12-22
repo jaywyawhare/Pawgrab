@@ -1,35 +1,16 @@
-"""Vendored-in web search — a mini meta-search engine.
-
-Reimplements, natively and dependency-free, the parts of SearXNG and SerpAPI
-that matter, using Pawgrab's own curl_cffi TLS-impersonation stack:
-
-  * SearXNG's architecture — one small parser per engine (build a request, parse
-    the SERP into result dicts) plus its result merger: dedupe across engines by
-    normalized URL, score as ``(∏ engine_weights × len(positions)) × Σ(1/position)``.
-  * SearXNG's query controls — ``SearchParams`` carries page, time_range,
-    safesearch, region and category, mapped to each engine's own parameters.
-  * SearXNG's ResultContainer — ``search()`` returns organic results plus
-    answers, infoboxes, suggestions, corrections, unresponsive_engines and timings.
-  * SerpAPI's output — structured, ranked result objects and a metadata envelope,
-    including a SERP-only (no-scrape) mode.
-
-Engines (each declares the categories it serves):
-  duckduckgo, bing (general/news/images/videos), brave, mojeek, yahoo,
-  startpage — all scraped, keyless; google — Google's own Custom Search JSON API.
-"""
-
 from __future__ import annotations
 
 import asyncio
 import base64
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, unquote, urlparse
 
 import orjson
 import structlog
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from curl_cffi.requests import AsyncSession
 
 from pawgrab.config import settings
@@ -66,13 +47,12 @@ _ENGINE_CATEGORIES = {
     "google": {"general", "images"},
 }
 _TIME_RANGES = ("day", "week", "month", "year")
-_CATEGORIES = ("general", "news", "images", "videos")
+_FALLBACK_ENGINES = ("google", "bing", "brave", "mojeek", "startpage", "yahoo", "duckduckgo")
+_FALLBACK_TIMEOUT = 5.0
 
 
 @dataclass
 class SearchParams:
-    """Per-query controls (mirrors SearXNG's SearchQuery)."""
-
     page: int = 1
     time_range: str | None = None
     safesearch: int = 0
@@ -85,7 +65,7 @@ class SearchParams:
             time_range=self.time_range if self.time_range in _TIME_RANGES else None,
             safesearch=self.safesearch if self.safesearch in (0, 1, 2) else 0,
             region=self.region or "us-en",
-            category=self.category if self.category in _CATEGORIES else "general",
+            category=self.category if self.category in _META_ENGINES else "general",
         )
 
 
@@ -108,29 +88,22 @@ class SearchResult:
     score: float = 0.0
 
 
-async def _get_html(url: str, params: dict) -> str | None:
-    """Fetch a SERP page with browser TLS impersonation. Returns HTML or None."""
+async def _get_soup(url: str, params: dict) -> BeautifulSoup | None:
+    """Fetch and parse a results page with browser TLS impersonation, or None on failure."""
     try:
         async with AsyncSession(impersonate=random_impersonate(), timeout=_SEARCH_TIMEOUT) as session:
             resp = await session.get(url, params=params, headers=stealth_headers(), timeout=_SEARCH_TIMEOUT, allow_redirects=True)
         if resp.status_code != 200:
             logger.warning("search_bad_status", url=url, status=resp.status_code)
             return None
-        return resp.text
+        return BeautifulSoup(resp.text, "html.parser")
     except Exception as exc:
         logger.warning("search_fetch_failed", url=url, error=str(exc))
         return None
 
 
-def _soup(html: str) -> BeautifulSoup | None:
-    try:
-        return BeautifulSoup(html, "html.parser")
-    except Exception:
-        return None
-
-
 def _region_to_market(region: str) -> str:
-    """DDG-style 'us-en' -> Bing/Google market 'en-US'."""
+    """Turn a DuckDuckGo region such as us-en into a Bing market such as en-US."""
     parts = (region or "us-en").split("-")
     if len(parts) == 2:
         country, lang = parts
@@ -142,6 +115,40 @@ def _r(url: str, title: str, content: str, type_: str = "general", thumbnail: st
     return {"url": url, "title": title, "content": content, "type": type_, "thumbnail": thumbnail}
 
 
+def _text(el: Tag | None) -> str:
+    return el.get_text(" ", strip=True) if el else ""
+
+
+def _http_url(href: str) -> str | None:
+    return href if href.startswith("http") else None
+
+
+def _organic(
+    soup: BeautifulSoup,
+    rows: str,
+    links: tuple[str, ...],
+    snippet: str,
+    *,
+    real_url: Callable[[str], str | None] = _http_url,
+    type_: str = "general",
+    limit: int | None = None,
+) -> list[dict]:
+    """Read title, address and snippet from each result row.
+    @param links tuple[str, ...] - title link selectors, best first
+    @param real_url Callable - unwraps a tracking link, None to skip the row
+    """
+    out: list[dict] = []
+    for row in soup.select(rows):
+        link = next(filter(None, map(row.select_one, links)), None)
+        url = real_url(link.get("href", "")) if link else None
+        if not url:
+            continue
+        out.append(_r(url, _text(link), _text(row.select_one(snippet)), type_))
+        if limit is not None and len(out) >= limit:
+            break
+    return out
+
+
 def _ddg_real_url(href: str) -> str | None:
     if not href:
         return None
@@ -150,12 +157,13 @@ def _ddg_real_url(href: str) -> str | None:
     parsed = urlparse(href)
     if "duckduckgo.com" in parsed.netloc and parsed.path.startswith("/l/"):
         uddg = parse_qs(parsed.query).get("uddg")
-        return unquote(uddg[0]) if uddg else None
+        return uddg[0] if uddg and uddg[0].startswith("http") else None
+    if "duckduckgo.com" in parsed.netloc and parsed.path == "/y.js":
+        return None
     return href if parsed.scheme in ("http", "https") else None
 
 
 async def _engine_duckduckgo(query: str, num_results: int, params: SearchParams) -> EngineResult:
-    """Scrape DuckDuckGo's no-JS HTML endpoint (general web)."""
     q: dict = {"q": query, "kl": params.region}
     if params.safesearch == 2:
         q["kp"] = "1"
@@ -165,23 +173,11 @@ async def _engine_duckduckgo(query: str, num_results: int, params: SearchParams)
         q["df"] = params.time_range[0]
     if params.page > 1:
         q["s"] = (params.page - 1) * _RESULTS_PER_PAGE * 3
-    html = await _get_html("https://html.duckduckgo.com/html/", q)
-    soup = _soup(html) if html else None
+    soup = await _get_soup("https://html.duckduckgo.com/html/", q)
     if soup is None:
         return EngineResult()
-    out: list[dict] = []
-    for res in soup.select("div.result, div.web-result"):
-        a = res.select_one("a.result__a")
-        if not a:
-            continue
-        url = _ddg_real_url(a.get("href", ""))
-        if not url:
-            continue
-        snippet = res.select_one(".result__snippet")
-        out.append(_r(url, a.get_text(" ", strip=True), snippet.get_text(" ", strip=True) if snippet else ""))
-        if len(out) >= num_results * 2:
-            break
-    return EngineResult(results=out)
+    results = _organic(soup, "div.result, div.web-result", ("a.result__a",), ".result__snippet", real_url=_ddg_real_url, limit=num_results * 2)
+    return EngineResult(results=results)
 
 
 def _bing_real_url(href: str) -> str | None:
@@ -197,7 +193,8 @@ def _bing_real_url(href: str) -> str | None:
         token = u[0][2:] if u[0].startswith("a1") else u[0]
         try:
             padded = token + "=" * (-len(token) % 4)
-            return base64.urlsafe_b64decode(padded).decode("utf-8", "replace")
+            target = base64.urlsafe_b64decode(padded).decode("utf-8", "replace")
+            return target if target.startswith(("http://", "https://")) else None
         except Exception:
             return None
     return href
@@ -213,7 +210,6 @@ _BING_ENDPOINT = {
 
 
 async def _engine_bing(query: str, num_results: int, params: SearchParams) -> EngineResult:
-    """Scrape Bing across web/news/images/videos."""
     count = max(1, min(num_results * 2, 50))
     q: dict = {
         "q": query,
@@ -224,8 +220,10 @@ async def _engine_bing(query: str, num_results: int, params: SearchParams) -> En
     }
     if params.time_range in _BING_TIME:
         q["filters"] = _BING_TIME[params.time_range]
-    html = await _get_html(_BING_ENDPOINT.get(params.category, _BING_ENDPOINT["general"]), q)
-    soup = _soup(html) if html else None
+    elif params.time_range == "year":
+        today = int(time.time() // 86_400)
+        q["filters"] = f'ex1:"ez5_{today - 365}_{today}"'
+    soup = await _get_soup(_BING_ENDPOINT.get(params.category, _BING_ENDPOINT["general"]), q)
     if soup is None:
         return EngineResult()
     if params.category == "images":
@@ -233,34 +231,12 @@ async def _engine_bing(query: str, num_results: int, params: SearchParams) -> En
     if params.category == "videos":
         return EngineResult(results=_parse_bing_videos(soup, num_results))
     if params.category == "news":
-        return EngineResult(results=_parse_bing_news(soup))
-    out: list[dict] = []
-    for li in soup.select("li.b_algo"):
-        a = li.select_one("h2 a") or li.select_one(".b_title a")
-        if not a:
-            continue
-        url = _bing_real_url(a.get("href", ""))
-        if not url:
-            continue
-        p = li.select_one("p")
-        out.append(_r(url, a.get_text(" ", strip=True), p.get_text(" ", strip=True) if p else ""))
-    suggestions = [a.get_text(" ", strip=True) for a in soup.select("#b_rs a, .b_rs a") if a.get_text(strip=True)]
-    corrections = [a.get_text(" ", strip=True) for a in soup.select("#sp_requery a, .sp_recourse a") if a.get_text(strip=True)]
-    return EngineResult(results=out, suggestions=suggestions, corrections=corrections)
-
-
-def _parse_bing_news(soup) -> list[dict]:
-    out: list[dict] = []
-    for card in soup.select(".news-card, .newsitem, div.newsitem"):
-        a = card.select_one("a.title") or card.select_one("a[href]")
-        if not a:
-            continue
-        url = _bing_real_url(a.get("href", ""))
-        if not url:
-            continue
-        snip = card.select_one(".snippet")
-        out.append(_r(url, a.get_text(" ", strip=True), snip.get_text(" ", strip=True) if snip else "", "news"))
-    return out
+        return EngineResult(results=_organic(soup, ".news-card, .newsitem, div.newsitem", ("a.title", "a[href]"), ".snippet", real_url=_bing_real_url, type_="news"))
+    return EngineResult(
+        results=_organic(soup, "li.b_algo", ("h2 a", ".b_title a"), "p", real_url=_bing_real_url),
+        suggestions=list(filter(None, map(_text, soup.select("#b_rs a, .b_rs a")))),
+        corrections=list(filter(None, map(_text, soup.select("#sp_requery a, .sp_recourse a")))),
+    )
 
 
 def _parse_bing_images(soup, num_results: int) -> list[dict]:
@@ -288,7 +264,7 @@ def _parse_bing_videos(soup, num_results: int) -> list[dict]:
         url = _bing_real_url(a.get("href", ""))
         if not url:
             continue
-        title = a.get("aria-label") or a.get_text(" ", strip=True)
+        title = a.get("aria-label") or _text(a)
         out.append(_r(url, title, "", "videos"))
         if len(out) >= num_results * 2:
             break
@@ -301,8 +277,7 @@ async def _engine_brave(query: str, num_results: int, params: SearchParams) -> E
         q["offset"] = params.page - 1
     if params.safesearch:
         q["safesearch"] = "strict" if params.safesearch == 2 else "moderate"
-    html = await _get_html("https://search.brave.com/search", q)
-    soup = _soup(html) if html else None
+    soup = await _get_soup("https://search.brave.com/search", q)
     if soup is None:
         return EngineResult()
     out: list[dict] = []
@@ -315,7 +290,7 @@ async def _engine_brave(query: str, num_results: int, params: SearchParams) -> E
             continue
         title_el = snip.select_one(".title, .snippet-title") or a
         desc = snip.select_one(".snippet-description, .snippet-content")
-        out.append(_r(url, title_el.get_text(" ", strip=True), desc.get_text(" ", strip=True) if desc else ""))
+        out.append(_r(url, _text(title_el), _text(desc)))
     return EngineResult(results=out)
 
 
@@ -325,75 +300,39 @@ async def _engine_mojeek(query: str, num_results: int, params: SearchParams) -> 
         q["s"] = (params.page - 1) * _RESULTS_PER_PAGE + 1
     if params.safesearch:
         q["safe"] = "1"
-    html = await _get_html("https://www.mojeek.com/search", q)
-    soup = _soup(html) if html else None
+    soup = await _get_soup("https://www.mojeek.com/search", q)
     if soup is None:
         return EngineResult()
-    out: list[dict] = []
-    for li in soup.select("ul.results-standard li, .results li"):
-        a = li.select_one("h2 a, a.title")
-        if not a:
-            continue
-        url = a.get("href", "")
-        if not url.startswith("http"):
-            continue
-        p = li.select_one("p.s, .s")
-        out.append(_r(url, a.get_text(" ", strip=True), p.get_text(" ", strip=True) if p else ""))
-    return EngineResult(results=out)
+    return EngineResult(results=_organic(soup, "ul.results-standard li, .results li", ("h2 a, a.title",), "p.s, .s"))
 
 
 _YAHOO_RU_RE = re.compile(r"RU=(.+?)/RK=")
 
 
 def _yahoo_real_url(href: str) -> str | None:
-    if not href:
-        return None
     m = _YAHOO_RU_RE.search(href)
-    if m:
-        return unquote(m.group(1))
-    return href if href.startswith("http") else None
+    return unquote(m.group(1)) if m else _http_url(href)
 
 
 async def _engine_yahoo(query: str, num_results: int, params: SearchParams) -> EngineResult:
     q: dict = {"p": query}
     if params.page > 1:
         q["b"] = (params.page - 1) * _RESULTS_PER_PAGE + 1
-    html = await _get_html("https://search.yahoo.com/search", q)
-    soup = _soup(html) if html else None
+    soup = await _get_soup("https://search.yahoo.com/search", q)
     if soup is None:
         return EngineResult()
-    out: list[dict] = []
-    for res in soup.select("div.algo, li div.algo-sr, #web li"):
-        a = res.select_one("h3 a, a.d-ib")
-        if not a:
-            continue
-        url = _yahoo_real_url(a.get("href", ""))
-        if not url:
-            continue
-        snip = res.select_one(".compText, p")
-        out.append(_r(url, a.get_text(" ", strip=True), snip.get_text(" ", strip=True) if snip else ""))
-    return EngineResult(results=out)
+    return EngineResult(results=_organic(soup, "div.algo, li div.algo-sr, #web li", ("h3 a, a.d-ib",), ".compText, p", real_url=_yahoo_real_url))
 
 
 async def _engine_startpage(query: str, num_results: int, params: SearchParams) -> EngineResult:
     q: dict = {"query": query}
     if params.page > 1:
         q["page"] = params.page
-    html = await _get_html("https://www.startpage.com/sp/search", q)
-    soup = _soup(html) if html else None
+    soup = await _get_soup("https://www.startpage.com/sp/search", q)
     if soup is None:
         return EngineResult()
-    out: list[dict] = []
-    for res in soup.select(".w-gl__result, .result"):
-        a = res.select_one("a.w-gl__result-title, a.result-link, a[href^='http']")
-        if not a:
-            continue
-        url = a.get("href", "")
-        if not url.startswith("http"):
-            continue
-        desc = res.select_one(".w-gl__description, .description")
-        out.append(_r(url, a.get_text(" ", strip=True), desc.get_text(" ", strip=True) if desc else ""))
-    return EngineResult(results=out)
+    links = ("a.w-gl__result-title, a.result-link, a[href^='http']",)
+    return EngineResult(results=_organic(soup, ".w-gl__result, .result", links, ".w-gl__description, .description"))
 
 
 _GOOGLE_DATE = {"day": "d1", "week": "w1", "month": "m1", "year": "y1"}
@@ -402,12 +341,13 @@ _GOOGLE_DATE = {"day": "d1", "week": "w1", "month": "m1", "year": "y1"}
 async def _engine_google(query: str, num_results: int, params: SearchParams) -> EngineResult:
     if not settings.google_search_api_key:
         return EngineResult()
+    count = max(1, min(num_results, 10))
     api_params: dict = {
         "q": query,
         "key": settings.google_search_api_key,
         "cx": settings.google_search_cx,
-        "num": max(1, min(num_results, 10)),
-        "start": (params.page - 1) * num_results + 1,
+        "num": count,
+        "start": (params.page - 1) * count + 1,
         "safe": "active" if params.safesearch else "off",
     }
     if params.category == "images":
@@ -418,8 +358,10 @@ async def _engine_google(query: str, num_results: int, params: SearchParams) -> 
         async with AsyncSession() as session:
             resp = await session.get("https://www.googleapis.com/customsearch/v1", params=api_params, timeout=_SEARCH_TIMEOUT)
         data = resp.json()
-        cat = "images" if params.category == "images" else "general"
-        results = [_r(i["link"], i.get("title", ""), i.get("snippet", ""), cat) for i in data.get("items", []) if i.get("link")]
+        if resp.status_code != 200:
+            logger.warning("google_search_bad_status", status=resp.status_code, error=str((data.get("error") or {}).get("message", ""))[:200])
+            return EngineResult()
+        results = [_r(i["link"], i.get("title", ""), i.get("snippet", ""), params.category) for i in data.get("items", []) if i.get("link")]
         suggestions = [s.get("query", "") for s in (data.get("queries", {}) or {}).get("relatedSearch", [])]
         return EngineResult(results=results, suggestions=[s for s in suggestions if s])
     except Exception as exc:
@@ -427,16 +369,8 @@ async def _engine_google(query: str, num_results: int, params: SearchParams) -> 
         return EngineResult()
 
 
-_ENGINE_NAMES = ("duckduckgo", "bing", "brave", "mojeek", "yahoo", "startpage", "google")
-
-
-def _engine_callable(name: str):
-    """Resolve an engine coroutine by name via the module namespace (patchable)."""
-    return globals()[f"_engine_{name}"]
-
-
 async def _fetch_instant_answers(query: str) -> tuple[list[str], list[dict]]:
-    """Return (answers, infoboxes) from DuckDuckGo's Instant Answer API."""
+    """Read (answers, infoboxes) from DuckDuckGo's Instant Answer API."""
     if not settings.search_instant_answers:
         return [], []
     try:
@@ -452,11 +386,7 @@ async def _fetch_instant_answers(query: str) -> tuple[list[str], list[dict]]:
         return [], []
     if not isinstance(data, dict):
         return [], []
-    answers: list[str] = []
-    if data.get("Answer"):
-        answers.append(str(data["Answer"]))
-    if data.get("Definition"):
-        answers.append(str(data["Definition"]))
+    answers = [str(data[key]) for key in ("Answer", "Definition") if data.get(key)]
     infoboxes: list[dict] = []
     if data.get("AbstractText"):
         infoboxes.append(
@@ -472,9 +402,7 @@ async def _fetch_instant_answers(query: str) -> tuple[list[str], list[dict]]:
 
 def _normalize_url(url: str) -> str:
     p = urlparse(url)
-    host = p.netloc.lower()
-    if host.startswith("www."):
-        host = host[4:]
+    host = p.netloc.lower().removeprefix("www.")
     path = p.path.rstrip("/") or "/"
     return f"{host}{path}?{p.query}" if p.query else f"{host}{path}"
 
@@ -482,7 +410,8 @@ def _normalize_url(url: str) -> str:
 def _merge(engine_results: dict[str, list[dict]]) -> list[SearchResult]:
     by_key: dict[str, SearchResult] = {}
     for engine, results in engine_results.items():
-        for position, item in enumerate(results, start=1):
+        position = 0
+        for item in results:
             url = item["url"]
             key = _normalize_url(url)
             r = by_key.get(key)
@@ -504,6 +433,9 @@ def _merge(engine_results: dict[str, list[dict]]) -> list[SearchResult]:
                     r.content = item["content"]
                 if not r.thumbnail and item.get("thumbnail"):
                     r.thumbnail = item["thumbnail"]
+            if engine in r.engines:
+                continue
+            position += 1
             r.engines.add(engine)
             r.positions.append(position)
     for r in by_key.values():
@@ -516,11 +448,9 @@ def _merge(engine_results: dict[str, list[dict]]) -> list[SearchResult]:
 
 
 def _select_engines(provider: str, category: str) -> list[str]:
-    if provider == "auto":
+    if provider == "auto" or (provider == "google" and not settings.google_search_api_key):
         candidates = _META_ENGINES.get(category, _META_ENGINES["general"])
-    elif provider == "google" and not settings.google_search_api_key:
-        candidates = _META_ENGINES.get(category, _META_ENGINES["general"])
-    elif provider in _ENGINE_NAMES:
+    elif provider in _ENGINE_CATEGORIES:
         candidates = (provider,)
     else:
         candidates = ("duckduckgo",)
@@ -531,13 +461,26 @@ def _select_engines(provider: str, category: str) -> list[str]:
     return selected
 
 
-async def _run_engine(name: str, query: str, num_results: int, params: SearchParams):
-    """Run one engine under a per-engine timeout, returning (result, duration_ms)."""
+def _fallback_engines(tried: list[str], category: str) -> list[str]:
+    """Engines to try after *tried* came back empty, none when the operator chose one."""
+    if "search_provider" in settings.model_fields_set:
+        return []
+    return [
+        name
+        for name in _FALLBACK_ENGINES
+        if name not in tried and category in _ENGINE_CATEGORIES[name] and (name != "google" or (settings.google_search_api_key and settings.google_search_cx))
+    ]
+
+
+async def _run_engine(name: str, query: str, num_results: int, params: SearchParams, timeout: float | None = None):
+    """Run one engine under a timeout.
+    @return tuple - its result or the exception it raised, and the milliseconds taken
+    """
     t0 = time.perf_counter()
     try:
         res = await asyncio.wait_for(
-            _engine_callable(name)(query, num_results, params),
-            timeout=settings.search_engine_timeout,
+            globals()[f"_engine_{name}"](query, num_results, params),
+            timeout=timeout or settings.search_engine_timeout,
         )
     except TimeoutError:
         logger.warning("search_engine_timeout", engine=name)
@@ -545,6 +488,17 @@ async def _run_engine(name: str, query: str, num_results: int, params: SearchPar
     except Exception as exc:  # noqa: BLE001 - engine isolation
         res = exc
     return res, round((time.perf_counter() - t0) * 1000, 1)
+
+
+async def _instant_answers(query: str, category: str) -> tuple[list[str], list[dict]]:
+    """Instant answers for a web search, or none on failure or timeout."""
+    if category != "general":
+        return [], []
+    try:
+        return await asyncio.wait_for(_fetch_instant_answers(query), timeout=settings.search_engine_timeout)
+    except Exception as exc:
+        logger.debug("instant_answer_failed", error=str(exc))
+        return [], []
 
 
 async def search(
@@ -557,39 +511,45 @@ async def search(
     region: str = "us-en",
     category: str = "general",
 ) -> dict:
-    """Run the configured engine(s) and return a SerpAPI-style envelope.
-
-    ``{query, page, category, results, answers, infoboxes, suggestions,
-    corrections, unresponsive_engines, timings, number_of_results}`` where each
-    result is ``{position, title, link, snippet, type, thumbnail, engines, score}``.
+    """Run the configured engines, falling back to others when the default finds nothing.
+    @return dict - ranked results, answers, suggestions and per-engine status
     """
     params = SearchParams(page=page, time_range=time_range, safesearch=safesearch, region=region, category=category).normalized()
     engines = _select_engines(settings.search_provider, params.category)
 
-    ia_task = asyncio.ensure_future(_fetch_instant_answers(query)) if params.category == "general" else None
-    gathered = await asyncio.gather(*(_run_engine(name, query, num_results, params) for name in engines))
+    *gathered, (answers, infoboxes) = await asyncio.gather(
+        *(_run_engine(name, query, num_results, params) for name in engines),
+        _instant_answers(query, params.category),
+    )
     engine_results: dict[str, list[dict]] = {}
     suggestions: set[str] = set()
     corrections: set[str] = set()
     unresponsive: list[str] = []
     timings: list[dict] = []
-    for name, (res, dur) in zip(engines, gathered, strict=True):
+
+    def _collect(name: str, res, dur: float) -> None:
         timings.append({"engine": name, "duration_ms": dur})
-        if isinstance(res, EngineResult) and res.results:
+        if not isinstance(res, EngineResult):
+            logger.warning("search_engine_failed", engine=name, error=str(res))
+            res = EngineResult()
+        suggestions.update(res.suggestions)
+        corrections.update(res.corrections)
+        if res.results:
             engine_results[name] = res.results
-            suggestions.update(res.suggestions)
-            corrections.update(res.corrections)
         else:
-            if not isinstance(res, EngineResult):
-                logger.warning("search_engine_failed", engine=name, error=str(res))
             unresponsive.append(name)
-    answers: list[str] = []
-    infoboxes: list[dict] = []
-    if ia_task is not None:
-        try:
-            answers, infoboxes = await ia_task
-        except Exception:
-            answers, infoboxes = [], []
+
+    for name, (res, dur) in zip(engines, gathered, strict=True):
+        _collect(name, res, dur)
+    if not engine_results:
+        deadline = time.monotonic() + settings.search_engine_timeout
+        for name in _fallback_engines(engines, params.category):
+            remaining = min(_FALLBACK_TIMEOUT, deadline - time.monotonic())
+            if engine_results or remaining <= 0:
+                break
+            _collect(name, *await _run_engine(name, query, num_results, params, remaining))
+        if engine_results:
+            logger.warning("search_fell_back", tried=unresponsive, served_by=list(engine_results))
     merged = _merge(engine_results)[:num_results]
     results = [
         {
@@ -614,16 +574,17 @@ async def search(
         "suggestions": sorted(suggestions),
         "corrections": sorted(corrections),
         "unresponsive_engines": unresponsive,
+        "served_by": sorted(engine_results),
         "timings": timings,
         "number_of_results": len(results),
     }
 
 
 async def search_structured(query: str, num_results: int = 5, **params) -> list[dict]:
-    """Ranked, structured organic results (SerpAPI-style items)."""
+    """Like search, but only the ranked results."""
     return (await search(query, num_results, **params))["results"]
 
 
 async def search_web(query: str, num_results: int = 5, **params) -> list[str]:
-    """Search the web and return a ranked list of result URLs."""
+    """Like search, but only the result URLs."""
     return [r["link"] for r in await search_structured(query, num_results, **params)]
