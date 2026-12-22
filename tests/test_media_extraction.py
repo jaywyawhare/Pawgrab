@@ -1,5 +1,3 @@
-"""Tests for Phase 6: Media and link extraction."""
-
 from pawgrab.engine.media import extract_all_media
 
 SAMPLE_HTML = """
@@ -81,3 +79,18 @@ class TestMediaExtraction:
         assert photo["alt"] == "A photo"
         assert photo["width"] == "800"
         assert photo["height"] == "600"
+
+
+def test_addresses_resolve_like_a_browser():
+    html = """<html><head><base href="https://cdn.e.com/v2/"></head><body>
+    <img src="data:image/gif;base64,AA" data-src="a.png"><img src="http://[bad/x.png">
+    <iframe src="//www.youtube.com/embed/x"></iframe><video src="v.mp4" poster="p.png"></video>
+    <a href="page"><h3>One</h3><p>Two</p></a><a href="JavaScript:void(0)">no</a></body></html>"""
+    media = extract_all_media(html, "https://e.com/")
+    assert [image["src"] for image in media["images"]] == ["https://cdn.e.com/v2/a.png", "http://[bad/x.png"]
+    assert [video["sources"][0]["src"] for video in media["videos"]] == ["https://cdn.e.com/v2/v.mp4", "https://www.youtube.com/embed/x"]
+    assert [(link["href"], link["text"]) for link in media["links"]] == [("https://cdn.e.com/v2/page", "One Two")]
+
+
+def test_empty_page_has_no_media():
+    assert extract_all_media("", "https://e.com/") == {"images": [], "videos": [], "audio": [], "links": []}

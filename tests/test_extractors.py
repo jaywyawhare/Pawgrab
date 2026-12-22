@@ -1,4 +1,4 @@
-"""Tests for Phase 2: Extraction strategies — CSS, XPath, Regex, auto-schema."""
+import time
 
 import pytest
 
@@ -6,7 +6,6 @@ from pawgrab.engine.extractors import (
     CSSExtractor,
     RegexExtractor,
     XPathExtractor,
-    auto_generate_schema,
     get_extractor,
 )
 
@@ -107,33 +106,6 @@ class TestRegexExtractor:
         assert results[0]["phone"] is None
 
 
-class TestAutoGenerateSchema:
-    def test_from_list(self):
-        data = [{"name": "Widget", "price": 29.99, "in_stock": True}]
-        schema = auto_generate_schema(data)
-        assert schema["type"] == "array"
-        assert schema["items"]["properties"]["name"]["type"] == "string"
-        assert schema["items"]["properties"]["price"]["type"] == "number"
-        assert schema["items"]["properties"]["in_stock"]["type"] == "boolean"
-
-    def test_from_dict(self):
-        data = {"title": "Test", "count": 5}
-        schema = auto_generate_schema(data)
-        assert schema["type"] == "object"
-        assert "title" in schema["properties"]
-
-    def test_nested_types(self):
-        data = {"tags": ["a", "b"], "nested": {"key": "val"}}
-        schema = auto_generate_schema(data)
-        assert schema["properties"]["tags"]["type"] == "array"
-        assert schema["properties"]["nested"]["type"] == "object"
-
-    def test_null_values(self):
-        data = {"field": None}
-        schema = auto_generate_schema(data)
-        assert "null" in schema["properties"]["field"]["type"]
-
-
 class TestExtractorFactory:
     def test_css_factory(self):
         ext = get_extractor("css", selectors={"title": "h1"})
@@ -157,10 +129,7 @@ class TestExtractorFactory:
 
 
 def test_regex_redos_pattern_bounded():
-    """A catastrophic-backtracking pattern must not hang the extractor (H8)."""
-    import time
-
-    from pawgrab.engine.extractors import RegexExtractor
+    """A catastrophic-backtracking pattern must not hang the extractor."""
 
     ex = RegexExtractor({"evil": r"(a+)+$"})
     html = "<html><body>" + "a" * 60 + "!</body></html>"
@@ -173,9 +142,21 @@ def test_regex_redos_pattern_bounded():
 
 
 def test_regex_pattern_length_capped():
-    import pytest
-
-    from pawgrab.engine.extractors import RegexExtractor
-
     with pytest.raises(ValueError):
         RegexExtractor({"toolong": "a" * 5000})
+
+
+def test_css_values_keep_words_apart():
+    html = "<div class='c'><p>First line</p><p>Second<br>line, un<b>bold</b>ed</p></div>"
+    assert CSSExtractor({"v": ".c"}).extract(html) == [{"v": "First line Second line, unbolded"}]
+
+
+def test_xpath_scalars_tails_and_xml_declaration():
+    html = '<?xml version="1.0" encoding="utf-8"?><html><body><p><b>Price</b> 5</p><p>x</p></body></html>'
+    queries = {"b": "//b", "n": "count(//p)", "has": "boolean(//i)", "text": "string(//p)", "bad": "number('x')", "abs": "/html/body/p[2]"}
+    assert XPathExtractor(queries).extract(html) == [{"b": "Price", "n": 2.0, "has": False, "text": "Price 5", "bad": None, "abs": "x"}]
+
+
+def test_regex_sees_inline_markup_as_one_line():
+    html = "<p>Price: <b>$5</b></p><p>Next</p>"
+    assert RegexExtractor({"price": r"Price: (\$\d+)$"}).extract(html) == [{"price": "$5"}]

@@ -1,6 +1,8 @@
+from collections import Counter
+
 import pytest
 
-from pawgrab.utils.text import make_soup, tokenize, word_count
+from pawgrab.utils.text import make_soup, term_pattern, tokenize, word_count
 
 
 class TestTokenize:
@@ -75,3 +77,15 @@ class TestMakeSoup:
         a = soup.find("a")
         assert a["href"] == "https://example.com"
         assert "link" in a["class"]
+
+
+def test_tokenize_handles_other_scripts():
+    assert tokenize("Café-crème 東京 Привет") == ["café", "crème", "東", "京", "привет"]
+
+
+def test_term_pattern_counts_the_same_tokens_as_tokenize():
+    text = "Price pricing price_list PRICE, 料金price 12price price-price é e C++ 日本 金。price"
+    for query in ("price", "price list", "料 金 price", "é", "c 12", "pric"):
+        terms = set(tokenize(query))
+        tokens = Counter(tokenize(text))
+        assert Counter(term_pattern(terms).findall(text.lower())) == {term: tokens[term] for term in terms if tokens[term]}

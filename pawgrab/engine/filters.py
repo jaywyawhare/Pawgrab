@@ -1,64 +1,59 @@
-"""Content filters: pruning (text density) and BM25 (TF-IDF similarity)."""
-
 from __future__ import annotations
 
-import math
+import copy
 import re
-from collections import Counter
+from collections import defaultdict
+from collections.abc import Iterator
+from typing import NamedTuple
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag
 
-from pawgrab.utils.text import make_soup, tokenize
+from pawgrab.engine.markdown import HEADING_TAGS
+from pawgrab.engine.ranking import bm25_scores
+from pawgrab.utils.text import element_text, make_soup, tokenize
 
-_BOILERPLATE_TAGS = frozenset(
-    {
-        "nav",
-        "footer",
-        "aside",
-        "header",
-        "form",
-        "noscript",
-        "figcaption",
-    }
-)
-
-
+_BOILERPLATE_TAGS = ("nav", "footer", "aside", "header", "form", "noscript")
 _BOILERPLATE_PATTERNS = re.compile(
     r"\b(sidebar|footer|header|nav|menu|breadcrumb|widget|banner|advert|cookie|"
     r"social|share|comment|related|popup|modal|overlay|newsletter|signup|"
     r"pagination|pager|copyright|disclaimer|masthead|topbar|toolbar)\b",
     re.IGNORECASE,
 )
+_CONTAINERS = ("div", "section", "article", "table")
+_MEDIA = ("img", "picture", "video", "audio", "iframe")
+_HEADINGS = tuple(HEADING_TAGS)
 
 
-def _text_density(element: Tag) -> float:
-    """Ratio of text length to total HTML length for an element."""
-    text_len = len(element.get_text(strip=True))
-    html_len = len(str(element))
-    if html_len == 0:
-        return 0.0
-    return text_len / html_len
+def _text_length(element: Tag) -> int:
+    return len(element.get_text(strip=True))
 
 
-def _link_density(element: Tag) -> float:
-    """Ratio of link text length to total text length."""
-    text = element.get_text(strip=True)
-    if not text:
-        return 0.0
-    link_text = "".join(a.get_text(strip=True) for a in element.find_all("a"))
-    return len(link_text) / len(text)
+class _Size(NamedTuple):
+    html: int
+    text: int
+    links: int
+
+
+def _sizes(soup: BeautifulSoup) -> dict[int, _Size]:
+    """Markup, text and link-text length of every element, by ``id``, children included."""
+    totals: dict[int, list[int]] = defaultdict(lambda: [0, 0, 0])
+    sizes: dict[int, _Size] = {}
+    for node in reversed(list(soup.descendants)):
+        if isinstance(node, Tag):
+            markup, text, links = totals.pop(id(node), (0, 0, 0))
+            markup += 2 * len(node.name) + 5 + sum(len(name) + len(value if isinstance(value, str) else " ".join(value)) + 4 for name, value in node.attrs.items())
+            links = text if node.name == "a" else links
+            sizes[id(node)] = _Size(markup, text, links)
+        else:
+            markup, text, links = len(node), len(node.strip()) if type(node) is NavigableString else 0, 0
+        total = totals[id(node.parent)]
+        total[0] += markup
+        total[1] += text
+        total[2] += links
+    return sizes
 
 
 class PruningContentFilter:
-    """Remove boilerplate elements using text density analysis.
-
-    Strategy:
-      1. Remove known boilerplate tags (nav, footer, aside, etc.)
-      2. Remove elements with boilerplate-associated class/id names
-      3. Remove elements with very low text density (< threshold)
-      4. Remove elements with very high link density (> threshold)
-    """
-
     def __init__(
         self,
         text_density_threshold: float = 0.1,
@@ -72,38 +67,55 @@ class PruningContentFilter:
         if not html or not html.strip():
             return html
         soup = make_soup(html)
-        for tag_name in _BOILERPLATE_TAGS:
-            for el in soup.find_all(tag_name):
+        most = _text_length(soup) / 2
+        for el in soup.find_all(True):
+            if el.parent is not None and self._named_like_boilerplate(el) and _text_length(el) <= most:
                 el.decompose()
-        for el in list(soup.find_all(True)):
-            if el.decomposed if hasattr(el, "decomposed") else el.parent is None:
+        sizes = _sizes(soup)
+        for el in soup.find_all(_CONTAINERS):
+            if el.parent is None:
                 continue
-            classes = " ".join(el.get("class", []))
-            el_id = el.get("id", "")
-            if _BOILERPLATE_PATTERNS.search(classes) or _BOILERPLATE_PATTERNS.search(el_id):
-                el.decompose()
-        for el in list(soup.find_all(["div", "section", "article", "table"])):
-            if el.decomposed if hasattr(el, "decomposed") else el.parent is None:
-                continue
-            text = el.get_text(strip=True)
-            if not text:
-                el.decompose()
-                continue
-            if _text_density(el) < self.text_density_threshold:
-                el.decompose()
-                continue
-            if _link_density(el) > self.link_density_threshold:
+            size = sizes[id(el)]
+            sparse = size.text < self.text_density_threshold * size.html
+            if (sparse or size.links > self.link_density_threshold * size.text) and not el.find(_MEDIA):
                 el.decompose()
         return str(soup)
 
+    @staticmethod
+    def _named_like_boilerplate(el: Tag) -> bool:
+        if el.name in _BOILERPLATE_TAGS:
+            return el.name != "header" or not el.find(_HEADINGS)
+        names = " ".join((*(el.get("class") or ()), el.get("id") or ""))
+        return bool(_BOILERPLATE_PATTERNS.search(names)) and el.name not in _HEADINGS and not el.find_parent(("pre", "code"))
+
+
+_BLOCKS = ("p", "pre", "blockquote", "table", "li", "dl", "figure", *_HEADINGS)
+_NOT_ATOMIC = ("table", *_HEADINGS)
+_MIN_BLOCK_CHARS = 20
+_MAX_NESTING = 100
+
+
+def _blocks(element: Tag, depth: int = 0) -> Iterator[Tag]:
+    """Split into paragraphs, list items, tables and the like, each piece of text in exactly one of them."""
+    if depth > _MAX_NESTING or (element.name in _BLOCKS and not element.find(_NOT_ATOMIC)):
+        yield element
+        return
+    loose: list = []
+    for child in [*element.children, None]:
+        nested = isinstance(child, Tag) and (child.name in _BLOCKS or child.find(_BLOCKS) or child.name in _CONTAINERS)
+        if child is not None and not nested:
+            loose.append(child)
+            continue
+        if any(isinstance(node, Tag) or node.strip() for node in loose if type(node) is NavigableString or isinstance(node, Tag)):
+            paragraph = Tag(name="p")
+            paragraph.extend(copy.copy(node) for node in loose)
+            yield paragraph
+        loose = []
+        if nested:
+            yield from _blocks(child, depth + 1)
+
 
 class BM25ContentFilter:
-    """Score and filter content blocks by TF-IDF cosine similarity to a query.
-
-    Splits HTML into block-level elements, computes TF-IDF vectors, and
-    returns only blocks whose cosine similarity to the query exceeds threshold.
-    """
-
     def __init__(
         self,
         query: str,
@@ -113,53 +125,36 @@ class BM25ContentFilter:
         self.query = query
         self.top_k = top_k
         self.similarity_threshold = similarity_threshold
-        self._query_terms = tokenize(query)
 
     def filter_html(self, html: str) -> str:
         """Return HTML containing only query-relevant content blocks."""
-        if not self._query_terms or not html or not html.strip():
+        if not tokenize(self.query) or not html or not html.strip():
             return html
-        soup = make_soup(html)
         blocks: list[Tag] = []
-        for el in soup.find_all(["p", "div", "section", "article", "li", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre"]):
-            text = el.get_text(strip=True)
-            if text and len(text) > 20:
-                blocks.append(el)
-        if not blocks:
+        texts: list[str] = []
+        for block in _blocks(make_soup(html)):
+            text = element_text(block)
+            if len(text) > _MIN_BLOCK_CHARS:
+                blocks.append(block)
+                texts.append(text)
+        scores = bm25_scores(self.query, texts)
+        best = max(scores, default=0.0)
+        if best <= 0:
             return html
-        block_tokens = [tokenize(b.get_text()) for b in blocks]
-        n = len(blocks)
-        df: Counter[str] = Counter()
-        for tokens in block_tokens:
-            for term in set(tokens):
-                df[term] += 1
-        idf: dict[str, float] = {}
-        for term in self._query_terms:
-            if df[term] > 0:
-                idf[term] = math.log((n + 1) / (df[term] + 1)) + 1
-            else:
-                idf[term] = math.log(n + 1) + 1
-        scored: list[tuple[int, float, Tag]] = []
-        query_vec = {t: idf.get(t, 0) for t in self._query_terms}
-        query_norm = math.sqrt(sum(v * v for v in query_vec.values())) or 1.0
-        for i, (block, tokens) in enumerate(zip(blocks, block_tokens, strict=True)):
-            tf_map = Counter(tokens)
-            doc_vec: dict[str, float] = {}
-            for term in self._query_terms:
-                tf = tf_map.get(term, 0)
-                doc_vec[term] = tf * idf.get(term, 0)
-            dot = sum(query_vec.get(t, 0) * doc_vec.get(t, 0) for t in self._query_terms)
-            doc_norm = math.sqrt(sum(v * v for v in doc_vec.values())) or 1.0
-            similarity = dot / (query_norm * doc_norm)
-            if similarity >= self.similarity_threshold:
-                scored.append((i, similarity, block))
-        scored.sort(key=lambda x: x[1], reverse=True)
-        kept = scored[: self.top_k]
-        if not kept:
-            return html
-        kept.sort(key=lambda x: x[0])
-        new_soup = BeautifulSoup("<div></div>", "html.parser")
-        container = new_soup.find("div")
-        for _, _, block in kept:
-            container.append(block.__copy__())
+        ranked = sorted((i for i, score in enumerate(scores) if score > 0 and score >= self.similarity_threshold * best), key=lambda i: -scores[i])
+        kept = [blocks[i] for i in sorted(ranked[: self.top_k])]
+
+        output = BeautifulSoup("<div></div>", "html.parser")
+        container = output.div
+        open_list, source_list = None, None
+        for block in kept:
+            if block.name != "li":
+                open_list = source_list = None
+                container.append(copy.copy(block))
+                continue
+            if open_list is None or block.parent is not source_list:
+                source_list = block.parent
+                open_list = output.new_tag(source_list.name if source_list is not None and source_list.name == "ol" else "ul")
+                container.append(open_list)
+            open_list.append(copy.copy(block))
         return str(container)

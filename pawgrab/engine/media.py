@@ -1,164 +1,96 @@
-"""Extract images, videos, audio, and links from HTML."""
-
 from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import urljoin
 
-from bs4 import BeautifulSoup
+from pawgrab.engine.links import absolute_url, image_source, page_base
+from pawgrab.utils.text import inline_text, parse_html
 
-from pawgrab.utils.text import make_soup
+_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s]+))\s*\)""")
+_EMBED_HOSTS = ("youtube", "youtu.be", "vimeo", "dailymotion", "wistia")
+_NOT_A_PAGE = ("#", "javascript:", "mailto:", "tel:", "data:")
 
 
 def extract_all_media(html: str, base_url: str = "") -> dict[str, Any]:
-    soup = make_soup(html)
-
+    try:
+        tree = parse_html(html)
+    except Exception:
+        return {"images": [], "videos": [], "audio": [], "links": []}
+    base = page_base(tree, base_url)
     return {
-        "images": _extract_images(soup, base_url),
-        "videos": _extract_videos(soup, base_url),
-        "audio": _extract_audio(soup, base_url),
-        "links": _extract_links(soup, base_url),
+        "images": _extract_images(tree, base),
+        "videos": _extract_videos(tree, base),
+        "audio": _extract_audio(tree, base),
+        "links": _extract_links(tree, base),
     }
 
 
-def _extract_images(soup: BeautifulSoup, base_url: str) -> list[dict[str, Any]]:
-    """Extract all images with metadata."""
+def _extract_images(tree, base_url: str) -> list[dict[str, Any]]:
     images = []
-    for img in soup.find_all("img"):
-        src = img.get("src", "")
-        if not src:
-            src = img.get("data-src", "") or img.get("data-lazy-src", "")
+    for img in tree.iter("img"):
+        src = image_source(img) or img.get("src")
         if not src:
             continue
-
-        image = {
-            "src": urljoin(base_url, src) if base_url else src,
-            "alt": img.get("alt", ""),
-            "title": img.get("title", ""),
-        }
-        if img.get("width"):
-            image["width"] = img["width"]
-        if img.get("height"):
-            image["height"] = img["height"]
-        if img.get("srcset"):
-            image["srcset"] = img["srcset"]
-
+        image = {"src": absolute_url(src, base_url), "alt": img.get("alt", ""), "title": img.get("title", "")}
+        for name in ("width", "height", "srcset"):
+            if img.get(name):
+                image[name] = img.get(name)
         images.append(image)
 
-    for el in soup.find_all(style=True):
-        style = el.get("style", "")
-        if "url(" in style:
-            urls = re.findall(r'url\(["\']?([^"\')\s]+)["\']?\)', style)
-            for u in urls:
-                images.append(
-                    {
-                        "src": urljoin(base_url, u) if base_url else u,
-                        "alt": "",
-                        "title": "",
-                        "source": "css-background",
-                    }
-                )
-
+    for style in tree.xpath("//@style[contains(., 'url(')]"):
+        for groups in _CSS_URL.findall(style):
+            if url := "".join(groups).strip():
+                images.append({"src": absolute_url(url, base_url), "alt": "", "title": "", "source": "css-background"})
     return images
 
 
-def _extract_videos(soup: BeautifulSoup, base_url: str) -> list[dict[str, Any]]:
-    """Extract all video elements."""
-    videos = []
+def _sources(player, base_url: str) -> list[dict[str, str]]:
+    """Files listed by a ``<video>`` or ``<audio>``, its ``<source>`` children first."""
+    listed = [(source.get("src"), source.get("type", "")) for source in player.iter("source")]
+    listed.append((player.get("src"), ""))
+    return [{"src": absolute_url(src, base_url), "type": kind} for src, kind in listed if src]
 
-    for video in soup.find_all("video"):
-        sources = []
-        for source in video.find_all("source"):
-            src = source.get("src", "")
-            if src:
-                sources.append(
-                    {
-                        "src": urljoin(base_url, src) if base_url else src,
-                        "type": source.get("type", ""),
-                    }
-                )
-        src = video.get("src", "")
-        if src:
-            sources.append(
-                {
-                    "src": urljoin(base_url, src) if base_url else src,
-                    "type": "",
-                }
-            )
-        if sources:
+
+def _extract_videos(tree, base_url: str) -> list[dict[str, Any]]:
+    videos = []
+    for video in tree.iter("video"):
+        if sources := _sources(video, base_url):
             videos.append(
                 {
                     "sources": sources,
-                    "poster": urljoin(base_url, video.get("poster", "")) if video.get("poster") else None,
+                    "poster": absolute_url(video.get("poster"), base_url) if video.get("poster") else None,
                     "width": video.get("width"),
                     "height": video.get("height"),
                 }
             )
 
-    for iframe in soup.find_all("iframe"):
-        src = iframe.get("src", "")
-        if any(domain in src for domain in ("youtube", "vimeo", "dailymotion", "wistia")):
+    for iframe in tree.iter("iframe"):
+        src = iframe.get("src") or iframe.get("data-src") or ""
+        if any(host in src for host in _EMBED_HOSTS):
             videos.append(
                 {
-                    "sources": [{"src": src, "type": "embed"}],
+                    "sources": [{"src": absolute_url(src, base_url), "type": "embed"}],
                     "width": iframe.get("width"),
                     "height": iframe.get("height"),
                     "embed": True,
                 }
             )
-
     return videos
 
 
-def _extract_audio(soup: BeautifulSoup, base_url: str) -> list[dict[str, Any]]:
-    """Extract all audio elements."""
-    audios = []
-
-    for audio in soup.find_all("audio"):
-        sources = []
-        for source in audio.find_all("source"):
-            src = source.get("src", "")
-            if src:
-                sources.append(
-                    {
-                        "src": urljoin(base_url, src) if base_url else src,
-                        "type": source.get("type", ""),
-                    }
-                )
-        src = audio.get("src", "")
-        if src:
-            sources.append(
-                {
-                    "src": urljoin(base_url, src) if base_url else src,
-                    "type": "",
-                }
-            )
-        if sources:
-            audios.append({"sources": sources})
-
-    return audios
+def _extract_audio(tree, base_url: str) -> list[dict[str, Any]]:
+    return [{"sources": sources} for audio in tree.iter("audio") if (sources := _sources(audio, base_url))]
 
 
-def _extract_links(soup: BeautifulSoup, base_url: str) -> list[dict[str, Any]]:
-    """Extract all links with anchor text and attributes."""
+def _extract_links(tree, base_url: str) -> list[dict[str, Any]]:
     links = []
-
-    for a in soup.find_all("a", href=True):
-        href = a["href"]
-        if not href or href.startswith(("#", "javascript:", "mailto:")):
+    for a in tree.iter("a"):
+        href = (a.get("href") or "").strip()
+        if not href or href.lower().startswith(_NOT_A_PAGE):
             continue
-
-        link = {
-            "href": urljoin(base_url, href) if base_url else href,
-            "text": a.get_text(strip=True),
-            "title": a.get("title", ""),
-        }
-        if a.get("rel"):
-            link["rel"] = " ".join(a.get("rel", []))
-        if a.get("target"):
-            link["target"] = a["target"]
-
+        link = {"href": absolute_url(href, base_url), "text": inline_text(a), "title": a.get("title", "")}
+        for name in ("rel", "target"):
+            if a.get(name):
+                link[name] = a.get(name)
         links.append(link)
-
     return links
