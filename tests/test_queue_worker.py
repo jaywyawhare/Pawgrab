@@ -1,5 +1,3 @@
-"""Tests for the crawl worker — BFS logic, link extraction, depth limits."""
-
 from urllib.parse import urlparse
 
 from pawgrab.queue.worker import _extract_links, _is_noindex_page
