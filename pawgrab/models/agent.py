@@ -1,11 +1,11 @@
-"""Models for the /agent endpoint (agentic, multi-step extraction)."""
-
 from __future__ import annotations
 
 from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field, HttpUrl
+
+from pawgrab.config import settings
 
 
 class Effort(StrEnum):
@@ -15,13 +15,13 @@ class Effort(StrEnum):
 
 
 class AgentRequest(BaseModel):
-    prompt: str = Field(description="Natural-language goal, e.g. 'find the pricing tiers and their monthly cost'")
-    urls: list[HttpUrl] = Field(default_factory=list, description="Optional seed URLs; if empty the agent derives them via web search")
+    prompt: str = Field(min_length=1, description="Natural-language goal, e.g. 'find the pricing tiers and their monthly cost'")
+    urls: list[HttpUrl] = Field(default_factory=list, max_length=100, description="Optional seed URLs; if empty the agent derives them via web search")
     json_schema: dict[str, Any] | None = Field(default=None, alias="schema", description="JSON schema the final data must satisfy")
-    effort: Effort = Effort.MEDIUM
+    effort: Effort = Field(default_factory=lambda: Effort(settings.agent_default_effort), description="Step budget; defaults to PAWGRAB_AGENT_DEFAULT_EFFORT")
     max_steps: int | None = Field(default=None, ge=1, le=200, description="Overrides the effort-derived step budget")
     allowed_domains: list[str] = Field(default_factory=list, description="If set, the agent may only navigate to these domains")
-    timeout: int = Field(default=30_000, ge=1_000, description="Per-fetch timeout in ms")
+    timeout: int = Field(default=30_000, ge=1_000, le=120_000, description="Per-fetch timeout in ms")
 
     model_config = {"populate_by_name": True}
 

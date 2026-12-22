@@ -1,5 +1,3 @@
-"""Models for the session API."""
-
 from pydantic import BaseModel, Field
 
 

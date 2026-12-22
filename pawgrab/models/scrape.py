@@ -1,11 +1,9 @@
-"""Models for the /scrape endpoint."""
-
 from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, HttpUrl, model_validator
 
-from .common import OutputFormat
+from .common import CssSelector, OutputFormat
 
 
 class ActionType(StrEnum):
@@ -76,15 +74,16 @@ class ScrapeRequest(BaseModel):
     screenshot_fullpage: bool = Field(default=True, description="Capture full page screenshot vs viewport only")
     pdf: bool = Field(default=False, description="Capture page as PDF (requires browser)")
     monitor: bool = Field(default=False, description="Enable content change monitoring")
-    monitor_ttl: int | None = Field(default=None, description="Content monitor TTL in seconds")
+    monitor_ttl: int | None = Field(default=None, ge=0, description="Content monitor TTL in seconds (0 = keep forever)")
     citations: bool = Field(default=False, description="Convert inline links to numbered citation-style references")
     fit_markdown_query: str | None = Field(default=None, description="BM25 query to filter markdown sections by relevance")
     fit_markdown_top_k: int = Field(default=5, ge=1, le=50, description="Number of top sections to keep when using fit_markdown_query")
     follow_next: int = Field(default=0, ge=0, le=20, description="Follow rel=next up to N pages and stitch their markdown into one document")
     actions: list[PageAction] | None = Field(default=None, max_length=100, description="Browser actions to execute before content extraction")
     excluded_tags: list[str] | None = Field(default=None, max_length=200, description="HTML tags to strip before extraction (e.g. ['nav', 'footer'])")
-    excluded_selector: str | None = Field(default=None, max_length=2000, description="CSS selector for elements to remove before extraction")
-    css_selector: str | None = Field(default=None, max_length=2000, description="CSS selector to scope content extraction to matching elements")
+    excluded_selector: CssSelector | None = Field(default=None, max_length=2000, description="CSS selector for elements to remove before extraction")
+    css_selector: CssSelector | None = Field(default=None, max_length=2000, description="CSS selector to scope content extraction to matching elements")
+    only_main_content: bool = Field(default=True, description="Return only the extracted main content (true) or the whole page minus scripts/styles (false)")
     word_count_threshold: int | None = Field(default=None, ge=1, le=10000, description="Minimum words per text block to keep")
     content_filter: Literal["pruning", "bm25"] | None = Field(default=None, description="Post-extraction content filter: 'pruning' or 'bm25'")
     content_filter_query: str | None = Field(default=None, description="Query string for BM25 content filter")
@@ -117,6 +116,7 @@ class PageMetadata(BaseModel):
     word_count: int = 0
     token_count_estimate: int | None = Field(default=None, description="Estimated token count for LLM processing")
     retry_count: int = Field(default=0, description="Number of retry attempts needed to fetch the page")
+    content_source: str | None = Field(default=None, description="Set when content came from somewhere other than the page itself, e.g. 'crossref' for a blocked DOI page")
 
 
 class ScrapeResponse(BaseModel):

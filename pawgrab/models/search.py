@@ -1,5 +1,3 @@
-"""Models for the /search endpoint."""
-
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -38,6 +36,7 @@ class SearchResponse(BaseModel):
     suggestions: list[str] = Field(default_factory=list, description="Related-search suggestions")
     corrections: list[str] = Field(default_factory=list, description="Spelling corrections / did-you-mean")
     unresponsive_engines: list[str] = Field(default_factory=list, description="Engines that returned nothing")
+    served_by: list[str] = Field(default_factory=list, description="Engines whose results were used")
     timings: list[dict] = Field(default_factory=list, description="Per-engine latency (ms)")
     page: int = Field(default=1, description="Result page number")
     error: str | None = None

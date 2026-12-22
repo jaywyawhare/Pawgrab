@@ -1,5 +1,3 @@
-"""Models for the schedule API."""
-
 from pydantic import BaseModel, Field
 
 from .crawl import CrawlParamsBase
@@ -23,6 +21,7 @@ class ScheduleInfo(BaseModel):
     next_run: int = 0
     run_count: int = 0
     enabled: bool = True
+    last_job_id: str | None = Field(default=None, description="Crawl job started by the latest run")
 
 
 class ScheduleListResponse(BaseModel):

@@ -1,5 +1,3 @@
-"""Models for the structured readers: /transcript, /feed, and the /read router."""
-
 from pydantic import BaseModel, Field
 
 from .common import OutputFormat

@@ -1,5 +1,3 @@
-"""Models for change tracking / content monitoring."""
-
 from enum import StrEnum
 
 from pydantic import BaseModel

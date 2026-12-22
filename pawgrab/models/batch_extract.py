@@ -1,9 +1,14 @@
-"""Models for the /batch/extract endpoint."""
-
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, model_validator
 
 from .common import AsyncJobResponse, PaginatedJobResult
 from .extract import ExtractionStrategy, ExtractResponse
+
+_REQUIRED_OPTION = {
+    ExtractionStrategy.LLM: "prompt",
+    ExtractionStrategy.CSS: "selectors",
+    ExtractionStrategy.XPATH: "xpath_queries",
+    ExtractionStrategy.REGEX: "patterns",
+}
 
 
 class BatchExtractRequest(BaseModel):
@@ -16,6 +21,14 @@ class BatchExtractRequest(BaseModel):
     xpath_queries: dict[str, str] | None = Field(default=None, description="XPath queries")
     patterns: dict[str, str] | str | None = Field(default=None, description="Regex patterns")
     webhook_url: HttpUrl | None = Field(default=None, description="Webhook URL for completion notification")
+
+    @model_validator(mode="after")
+    def _has_strategy_input(self):
+        option = _REQUIRED_OPTION[self.strategy]
+        value = getattr(self, option)
+        if not (value.strip() if isinstance(value, str) else value):
+            raise ValueError(f"the '{self.strategy.value}' strategy requires '{option}'")
+        return self
 
 
 class BatchExtractResponse(AsyncJobResponse):

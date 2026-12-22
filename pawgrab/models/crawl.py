@@ -1,5 +1,4 @@
-"""Models for the /crawl endpoint."""
-
+import re
 from enum import StrEnum
 
 from pydantic import BaseModel, Field, HttpUrl, field_validator
@@ -17,8 +16,6 @@ class CrawlStrategyType(StrEnum):
 
 
 class CrawlParamsBase(BaseModel):
-    """Shared crawl/schedule parameters."""
-
     url: HttpUrl
     max_pages: int = Field(default=10, ge=1, le=500, description="Maximum number of pages to crawl")
     max_depth: int = Field(default=3, ge=1, le=10, description="Maximum link depth from the start URL")
@@ -38,10 +35,15 @@ class CrawlRequest(CrawlParamsBase):
 
     @field_validator("include_path_patterns", "exclude_path_patterns")
     @classmethod
-    def _bound_pattern_length(cls, v: list[str] | None) -> list[str] | None:
+    def _check_patterns(cls, v: list[str] | None) -> list[str] | None:
 
         if v and any(len(p) > 500 for p in v):
             raise ValueError("path pattern exceeds 500 characters")
+        for pattern in v or []:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"'{pattern}' is not a valid regular expression: {exc}") from exc
         return v
 
 

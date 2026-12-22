@@ -1,5 +1,3 @@
-"""Models for the content index ("Alexandria-lite", F4)."""
-
 from __future__ import annotations
 
 from pydantic import BaseModel, Field

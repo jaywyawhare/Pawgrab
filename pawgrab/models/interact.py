@@ -1,10 +1,8 @@
-"""Models for the live interact endpoints (F3)."""
-
 from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl
 
 from pawgrab.models.common import OutputFormat
 from pawgrab.models.scrape import PageAction
@@ -16,9 +14,9 @@ class InteractMode(StrEnum):
 
 
 class StartLiveRequest(BaseModel):
-    url: str = Field(description="URL to open and keep alive")
+    url: HttpUrl = Field(description="URL to open and keep alive")
     formats: list[OutputFormat] = Field(default=[OutputFormat.MARKDOWN])
-    timeout: int = Field(default=30_000, ge=1_000)
+    timeout: int = Field(default=30_000, ge=1_000, le=120_000)
 
 
 class StartLiveResponse(BaseModel):
@@ -35,10 +33,10 @@ class StartLiveResponse(BaseModel):
 
 class InteractRequest(BaseModel):
     mode: InteractMode = InteractMode.CODE
-    actions: list[PageAction] = Field(default_factory=list, description="Actions to run (mode=code)")
+    actions: list[PageAction] = Field(default_factory=list, max_length=100, description="Actions to run (mode=code)")
     prompt: str | None = Field(default=None, description="Natural-language instruction (mode=ai)")
     formats: list[OutputFormat] = Field(default=[OutputFormat.MARKDOWN])
-    timeout: int = Field(default=30_000, ge=1_000)
+    timeout: int = Field(default=30_000, ge=1_000, le=120_000)
 
 
 class InteractResponse(BaseModel):

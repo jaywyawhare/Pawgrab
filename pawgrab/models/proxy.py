@@ -1,5 +1,3 @@
-"""Models for the /proxy endpoints."""
-
 from pydantic import BaseModel, Field
 
 

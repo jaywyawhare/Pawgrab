@@ -1,5 +1,3 @@
-"""Models for the /map endpoint."""
-
 from pydantic import BaseModel, Field, HttpUrl
 
 

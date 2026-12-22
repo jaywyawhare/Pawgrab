@@ -1,8 +1,19 @@
-"""Shared models and enums."""
-
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+import soupsieve
+from pydantic import AfterValidator, BaseModel, Field
+
+
+def _check_selector(value: str) -> str:
+    try:
+        soupsieve.compile(value)
+    except (soupsieve.SelectorSyntaxError, NotImplementedError) as exc:
+        raise ValueError(f"not a valid CSS selector: {str(exc).splitlines()[0]}") from exc
+    return value
+
+
+CssSelector = Annotated[str, AfterValidator(_check_selector)]
 
 
 class OutputFormat(StrEnum):
@@ -15,8 +26,6 @@ class OutputFormat(StrEnum):
 
 
 class JobStatus(StrEnum):
-    """Status for async jobs (crawl, batch)."""
-
     QUEUED = "queued"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
@@ -25,16 +34,12 @@ class JobStatus(StrEnum):
 
 
 class AsyncJobResponse(BaseModel):
-    """Immediate response returned when an async job is accepted (202)."""
-
     job_id: str
     status: JobStatus
     total_urls: int
 
 
 class PaginatedJobResult(BaseModel):
-    """Base for paginated async job results."""
-
     job_id: str
     status: JobStatus
     results: list = []
@@ -46,8 +51,6 @@ class PaginatedJobResult(BaseModel):
 
 
 class ErrorResponse(BaseModel):
-    """Standard error response returned by all endpoints."""
-
     success: bool = False
     error: str = Field(description="Human-readable error message")
     code: str | None = Field(default=None, description="Machine-readable error code")

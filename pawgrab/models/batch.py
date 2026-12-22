@@ -1,5 +1,3 @@
-"""Models for the /batch/scrape endpoint."""
-
 from pydantic import BaseModel, Field, HttpUrl
 
 from .common import AsyncJobResponse, OutputFormat, PaginatedJobResult
