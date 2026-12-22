@@ -1,64 +1,24 @@
-"""HTML → Markdown / Text / JSON / CSV / XML conversion."""
-
 from __future__ import annotations
 
 import csv
 import io
-import math
 import re
 import xml.etree.ElementTree as ElementTree
-from collections import Counter
+from collections.abc import Iterator
 
 import orjson
-from lxml import html as lxml_html
+from lxml import etree
 
+from pawgrab.engine.markdown import BLOCK_TAGS, HEADING_TAGS, MarkdownRenderer, code_text, expand_spans, is_layout_table, own_rows, spanning_cell
+from pawgrab.engine.mathml import has_math, normalize_math
+from pawgrab.engine.ranking import bm25_scores
+from pawgrab.engine.table_extractor import csv_safe
 from pawgrab.models.common import OutputFormat
-from pawgrab.utils.text import tokenize
+from pawgrab.utils.text import parse_html
 
-_BLANK_COLLAPSE_RE = re.compile(r"\n{3,}")
-_BLOCK_TAGS = frozenset(
-    {
-        "p",
-        "div",
-        "section",
-        "article",
-        "main",
-        "blockquote",
-        "ul",
-        "ol",
-        "dl",
-        "figure",
-        "figcaption",
-        "details",
-        "summary",
-        "table",
-        "thead",
-        "tbody",
-        "tfoot",
-        "tr",
-    }
-)
-_SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "template"})
-_HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
-_LEAF_TAGS = frozenset(
-    {
-        *_HEADING_TAGS,
-        "a",
-        "img",
-        "li",
-        "strong",
-        "b",
-        "em",
-        "i",
-        "code",
-        "pre",
-        "br",
-        "hr",
-        "td",
-        "th",
-    }
-)
-
+_TEXT_BREAK_TAGS = BLOCK_TAGS | HEADING_TAGS | {"br", "td", "th"}
+_TEXT_SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "template", "head"})
+_XML_ILLEGAL = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
 _EMPTY_OUTPUT = {
     OutputFormat.MARKDOWN: "",
@@ -70,15 +30,15 @@ _EMPTY_OUTPUT = {
 }
 
 
-def convert(html: str, fmt: OutputFormat) -> str:
-    """Convert cleaned HTML content to the requested format."""
+def convert(html: str, fmt: OutputFormat, *, base_url: str = "") -> str:
+    """Convert cleaned HTML to the requested format.
+    @param base_url str - page address, makes Markdown links and images absolute
+    """
     if not html or not html.strip():
         return _EMPTY_OUTPUT.get(fmt, "")
     match fmt:
         case OutputFormat.MARKDOWN:
-            from pawgrab.engine.cleaner import _filter_markdown_link_noise
-
-            return _filter_markdown_link_noise(html_to_markdown(html))
+            return _filter_link_noise(html_to_markdown(html, base_url))
         case OutputFormat.TEXT:
             return html_to_text(html)
         case OutputFormat.HTML:
@@ -92,196 +52,126 @@ def convert(html: str, fmt: OutputFormat) -> str:
 
 
 def _parse(html_str: str):
-    """Parse HTML to an lxml tree, or None for empty/whitespace input.
-
-    ``lxml.html.fromstring("")`` raises ``ParserError``; callers must handle None.
-    """
+    """Parse HTML to an lxml tree with formulas as TeX, or None when it holds no element."""
     if not html_str or not html_str.strip():
         return None
-    return lxml_html.fromstring(html_str)
+    try:
+        tree = parse_html(html_str)
+    except etree.ParserError:
+        return None
+    if has_math(html_str):
+        normalize_math(tree)
+    return tree
 
 
-def html_to_markdown(html_str: str) -> str:
-    """Convert HTML to Markdown via lxml tree walking (~10x faster than html2text)."""
-    tree = _parse(html_str)
-    if tree is None:
-        return ""
-    for el in tree.xpath("//script|//style|//noscript|//svg|//template"):
-        if el.getparent() is not None:
-            el.getparent().remove(el)
-    parts: list[str] = []
-
-    def _nl():
-        """Append a newline only if the last part doesn't already end with one."""
-        if parts and not parts[-1].endswith("\n"):
-            parts.append("\n")
-
-    def _walk(el):
-        tag = el.tag if isinstance(el.tag, str) else ""
-        if tag in _SKIP_TAGS:
-            _emit_tail(el)
-            return
-        if tag in _HEADING_TAGS:
-            t = el.text_content().strip()
-            if t:
-                _nl()
-                parts.append(f"{'#' * int(tag[1])} {t}\n")
-            _emit_tail(el)
-            return
-        if tag == "a":
-            href = el.get("href", "")
-            t = el.text_content().strip()
-            if t and href:
-                parts.append(f"[{t}]({href})")
-            elif t:
-                parts.append(t)
-            _emit_tail(el)
-            return
-        if tag == "img":
-            alt = el.get("alt", "")
-            src = el.get("src", "")
-            if src:
-                parts.append(f"![{alt}]({src})")
-            _emit_tail(el)
-            return
-        if tag == "li":
-            _nl()
-            t = el.text_content().strip()
-            if t:
-                parts.append(f"- {t}\n")
-            _emit_tail(el)
-            return
-        if tag in ("strong", "b"):
-            t = el.text_content().strip()
-            if t:
-                parts.append(f"**{t}**")
-            _emit_tail(el)
-            return
-        if tag in ("em", "i"):
-            t = el.text_content().strip()
-            if t:
-                parts.append(f"*{t}*")
-            _emit_tail(el)
-            return
-        if tag == "code":
-            t = el.text_content().strip()
-            if t:
-                parts.append(f"`{t}`")
-            _emit_tail(el)
-            return
-        if tag == "pre":
-            t = el.text_content()
-            if t.strip():
-                _nl()
-                parts.append(f"```\n{t.strip()}\n```\n")
-            _emit_tail(el)
-            return
-        if tag == "br":
-            parts.append("\n")
-            _emit_tail(el)
-            return
-        if tag == "hr":
-            _nl()
-            parts.append("---\n")
-            _emit_tail(el)
-            return
-        if tag == "table":
-            _nl()
-            parts.append(_render_gfm_table(el))
-            _nl()
-            _emit_tail(el)
-            return
-        if tag in ("td", "th"):
-            t = el.text_content().strip()
-            if t:
-                parts.append(t)
-            parts.append(" | ")
-            _emit_tail(el)
-            return
-        if tag == "tr":
-            parts.append("| ")
-            for child in el:
-                _walk(child)
-            parts.append("\n")
-            _emit_tail(el)
-            return
-        text = (el.text or "").strip()
-        if tag == "blockquote":
-            _nl()
-            if text:
-                parts.append(f"> {text} ")
-        elif text:
-            parts.append(text + " ")
-        for child in el:
-            _walk(child)
-        if tag in _BLOCK_TAGS:
-            _nl()
-        _emit_tail(el)
-
-    def _emit_tail(el):
-        tail = (el.tail or "").strip()
-        if tail:
-            parts.append(" " + tail + " ")
-
-    _walk(tree)
-    md = "".join(parts)
-    lines = (re.sub(r"[ \t]+", " ", line).strip() for line in md.splitlines())
-    return _BLANK_COLLAPSE_RE.sub("\n\n", "\n".join(lines)).strip()
-
-
-def _render_gfm_table(table_el) -> str:
-    """Render an lxml <table> as a valid GitHub-Flavored-Markdown table.
-
-    Emits the required ``| --- |`` separator row after the header, expands
-    colspans, sizes every row to the widest, and scopes rows to this table (not
-    nested ones).
+def html_to_markdown(html_str: str, base_url: str = "") -> str:
+    """Convert HTML to CommonMark with GFM extensions.
+    @param base_url str - page address, makes links and images absolute
     """
-    rows: list[list[str]] = []
-
-    for tr in table_el.xpath("./tr | ./thead/tr | ./tbody/tr | ./tfoot/tr"):
-        cells: list[str] = []
-        for cell in tr.xpath("./td | ./th"):
-            text = " ".join((cell.text_content() or "").split())
-            span = cell.get("colspan")
-            try:
-                repeat = max(1, int(span)) if span else 1
-            except ValueError:
-                repeat = 1
-            cells.append(text)
-            cells.extend([""] * (repeat - 1))
-        if cells:
-            rows.append(cells)
-    if not rows:
-        return ""
-    width = max(len(r) for r in rows)
-    rows = [r + [""] * (width - len(r)) for r in rows]
-    lines = ["| " + " | ".join(rows[0]) + " |", "| " + " | ".join(["---"] * width) + " |"]
-    for r in rows[1:]:
-        lines.append("| " + " | ".join(r) + " |")
-    return "\n".join(lines)
+    tree = _parse(html_str)
+    return MarkdownRenderer(tree, base_url).render() if tree is not None else ""
 
 
 def html_to_text(html: str) -> str:
     tree = _parse(html)
-    if tree is None:
-        return ""
-    text = tree.text_content()
-    lines = (line.strip() for line in text.splitlines())
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return _text_from_tree(tree) if tree is not None else ""
+
+
+def _text_from_tree(tree) -> str:
+    """Render text with structural breaks, joining wrapped source lines and keeping code as written."""
+    lines: list[str] = []
+    current: list[str] = []
+
+    def end_line() -> None:
+        text = " ".join("".join(current).split())
+        if text:
+            lines.append(text)
+        current.clear()
+
+    def add(text: str | None) -> None:
+        if not text:
+            return
+        if not current and lines and lines[-1] and "\n" in text[: len(text) - len(text.lstrip())]:
+            lines.append("")
+        if current or not text.isspace():
+            current.append(text)
+
+    walk = etree.iterwalk(tree, events=("start", "end", "comment", "pi"))
+    for event, el in walk:
+        if event == "start":
+            if el.tag in _TEXT_SKIP_TAGS:
+                walk.skip_subtree()
+                continue
+            if el.tag in _TEXT_BREAK_TAGS:
+                end_line()
+            if el.tag == "pre":
+                lines += code_text(el).split("\n")
+                walk.skip_subtree()
+                continue
+            add(el.text)
+        else:
+            if event == "end" and el.tag in _TEXT_BREAK_TAGS:
+                end_line()
+            if el is not tree:
+                add(el.tail)
+    end_line()
+    return "\n".join(lines).strip("\n")
+
+
+def _content_blocks(tree) -> Iterator[tuple[str, str]]:
+    """Yield ``(tag, text)`` for every heading, list item, table row, code block and paragraph, each text once."""
+    owners: list = []
+    current: list[str] = []
+
+    def take() -> list[tuple[str, str]]:
+        text = " ".join("".join(current).split())
+        current.clear()
+        return [(owners[-1].tag if owners else "p", text)] if text else []
+
+    walk = etree.iterwalk(tree, events=("start", "end", "comment", "pi"))
+    for event, el in walk:
+        tag = el.tag if isinstance(el.tag, str) else ""
+        owning = tag in HEADING_TAGS or tag in ("li", "dt", "dd", "tr")
+        if event == "start":
+            if tag in _TEXT_SKIP_TAGS:
+                walk.skip_subtree()
+                continue
+            if owning or tag == "pre" or (tag in BLOCK_TAGS and not owners):
+                yield from take()
+            elif tag in _TEXT_BREAK_TAGS:
+                current.append(" ")
+            if tag in ("td", "th") and "".join(current).strip():
+                current.append("| ")
+            if owning:
+                owners.append(el)
+            elif tag == "pre":
+                if text := code_text(el):
+                    yield "pre", text
+                walk.skip_subtree()
+                continue
+            current.append(el.text or "")
+        else:
+            if event == "end" and owning:
+                yield from take()
+                owners.pop()
+            elif tag in _TEXT_BREAK_TAGS:
+                if tag in BLOCK_TAGS and not owners:
+                    yield from take()
+                else:
+                    current.append(" ")
+            if el is not tree:
+                current.append(el.tail or "")
+    yield from take()
 
 
 def html_to_json(html: str) -> str:
-    """Convert HTML to a JSON structure of headings and paragraphs."""
+    """Convert HTML to a JSON list of headings, each with the text blocks beneath it."""
     tree = _parse(html)
     if tree is None:
         return "[]"
     sections: list[dict] = []
-    for el in tree.iter("h1", "h2", "h3", "h4", "h5", "h6", "p", "li"):
-        tag = el.tag
-        text = (el.text_content() or "").strip()
-        if not text:
-            continue
-        if tag.startswith("h"):
+    for tag, text in _content_blocks(tree):
+        if tag in HEADING_TAGS:
             sections.append({"heading": text, "level": int(tag[1]), "content": []})
         elif sections:
             sections[-1]["content"].append(text)
@@ -291,139 +181,103 @@ def html_to_json(html: str) -> str:
 
 
 def html_to_csv(html: str) -> str:
-    """Extract tables from HTML and convert to CSV.
-
-    If no tables are found, falls back to heading/content pairs.
-    """
+    """Convert HTML tables to CSV, or tag/text pairs when there are none."""
     tree = _parse(html)
     if tree is None:
         return ""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    tables = tree.xpath("//table")
-    if tables:
-        for table in tables:
-            for row in table.xpath(".//tr"):
-                cells = row.xpath(".//th|.//td")
-                writer.writerow([(c.text_content() or "").strip() for c in cells])
-            writer.writerow([])
-    else:
+    tables = [table for table in tree.iter("table") if not (is_layout_table(table) and next(table.iterdescendants("table"), None) is not None)]
+    for table in tables:
+        rows = [[spanning_cell(cell, " ".join(_text_from_tree(cell).split())) for cell in row.iterchildren("td", "th")] for row in own_rows(table)]
+        writer.writerows([csv_safe(value) for value in row] for row in expand_spans(rows, repeat=True))
+        writer.writerow([])
+    if not tables:
         writer.writerow(["section", "content"])
-        for el in tree.iter("h1", "h2", "h3", "h4", "h5", "h6", "p", "li"):
-            tag = el.tag
-            text = (el.text_content() or "").strip()
-            if text:
-                writer.writerow([tag, text])
-    return buf.getvalue().strip()
+        writer.writerows([tag, csv_safe(text)] for tag, text in _content_blocks(tree))
+    return buf.getvalue().strip("\r\n")
 
 
 def html_to_xml(html: str) -> str:
-    """Convert HTML content to a structured XML document."""
     tree = _parse(html)
     if tree is None:
         return "<document/>"
     root = ElementTree.Element("document")
-    for el in tree.iter("h1", "h2", "h3", "h4", "h5", "h6", "p", "li"):
-        tag = el.tag
-        text = (el.text_content() or "").strip()
-        if not text:
-            continue
-        child = ElementTree.SubElement(root, tag)
-        child.text = text
-    return ElementTree.tostring(root, encoding="unicode", xml_declaration=True)
+    for tag, text in _content_blocks(tree):
+        ElementTree.SubElement(root, tag).text = _XML_ILLEGAL.sub("", text)
+    return f"<?xml version='1.0' encoding='UTF-8'?>\n{ElementTree.tostring(root, encoding='unicode')}"
 
 
-_HEADING_RE = re.compile(r"^#{1,6}\s")
-_LINK_RE = re.compile(r"\[([^\]]*)\]\(([^)]+)\)")
+_FENCE = re.compile(r"(?:[ >]|[-*] |\d+[.)] )*(`{3,})[^`]*$")
+_SKIP_NAV = re.compile(r"(?:skip\s+(?:to\s+)?(?:main\s+)?content|main\s+content\s*\+?\s*sidebar|jump\s+to\s+(?:main\s+)?content)", re.I)
+_LABEL = r"(?>\\.|`[^`\n]*`|!\[(?>\\.|[^\[\]\\\n])*\]\((?>[^\s()]|\([^\s()]*\))*\)|\[(?>\\.|[^\[\]\\\n])*\]|[^\[\]\\\n])*+"
+_LINK = rf"\[(?P<text>{_LABEL})\]\((?P<url>(?>[^\s()\\]|\\.|\([^\s()]*\))+)\)"
+_LINK_OR_CODE = re.compile(rf"\\.|(?P<ticks>`+)(?!`).*?(?<!`)(?P=ticks)(?!`)|{_LINK}")
+_NAV_LINKS = re.compile(rf"(?:\!?{_LINK.replace('?P<text>', '?:').replace('?P<url>', '?:')}\s*[|·•\-]?\s*){{3,}}+")
+
+
+def _marked_lines(markdown: str) -> Iterator[tuple[str, bool]]:
+    """Yield each line with whether it belongs to a fenced code block."""
+    fence = ""
+    for line in markdown.split("\n"):
+        if fence:
+            closing = line.strip(" >")
+            yield line, True
+            if len(closing) >= len(fence) and not closing.strip("`"):
+                fence = ""
+        else:
+            opening = _FENCE.match(line)
+            fence = opening[1] if opening else ""
+            yield line, bool(opening)
+
+
+def _filter_link_noise(markdown: str) -> str:
+    """Drop skip-navigation text and lines that are only a run of links, outside code blocks."""
+    kept: list[str] = []
+    for line, is_code in _marked_lines(markdown):
+        stripped = line.strip()
+        if not is_code:
+            if _SKIP_NAV.fullmatch(stripped) or (stripped.count("](") >= 3 and _NAV_LINKS.fullmatch(stripped)):
+                continue
+            if not stripped and kept and not kept[-1].strip():
+                continue
+        kept.append(line)
+    return "\n".join(kept).strip("\n")
 
 
 def markdown_with_citations(markdown: str) -> str:
-    """Convert inline markdown links to numbered citation-style references.
-    Example:
-        Input:  "See [Google](https://google.com) for details."
-        Output: "See [Google][1] for details.\n\n[1]: https://google.com"
-    """
-    refs: list[str] = []
-    url_to_idx: dict[str, int] = {}
+    """Replace inline Markdown links with numbered references listed at the end."""
+    numbers: dict[str, int] = {}
 
-    def _replace(m: re.Match) -> str:
-        text, url = m.group(1), m.group(2)
-        if url not in url_to_idx:
-            url_to_idx[url] = len(refs) + 1
-            refs.append(url)
-        idx = url_to_idx[url]
-        return f"[{text}][{idx}]"
+    def replace(match: re.Match) -> str:
+        if match["url"] is None:
+            return match[0]
+        return f"[{match['text']}][{numbers.setdefault(match['url'], len(numbers) + 1)}]"
 
-    body = _LINK_RE.sub(_replace, markdown)
-    if not refs:
+    body = "\n".join(line if is_code else _LINK_OR_CODE.sub(replace, line) for line, is_code in _marked_lines(markdown))
+    if not numbers:
         return body
-    ref_section = "\n\n---\n\n**References**\n\n"
-    ref_section += "\n".join(f"[{i + 1}]: {url}" for i, url in enumerate(refs))
-    return body + ref_section
+    return body + "\n\n---\n\n**References**\n\n" + "\n".join(f"[{number}]: {url}" for url, number in numbers.items())
 
 
 def fit_markdown(markdown: str, query: str, *, top_k: int = 5, min_score: float = 0.0) -> str:
-    """Filter markdown sections by BM25 relevance to a query."""
+    """Keep the sections most relevant to a query (BM25), in document order."""
     if not query or not markdown.strip():
         return markdown
     sections = _split_by_headings(markdown)
     if len(sections) <= 1:
         return markdown
-    query_terms = tokenize(query)
-    if not query_terms:
+    scores = bm25_scores(query, sections)
+    ranked = sorted((i for i, score in enumerate(scores) if score > min_score), key=lambda i: scores[i], reverse=True)
+    if not ranked:
         return markdown
-    scored = _bm25_score(sections, query_terms)
-    scored.sort(key=lambda x: x[1], reverse=True)
-    kept = [(idx, score, text) for idx, (text, score) in enumerate(scored) if score > min_score]
-    kept = kept[:top_k]
-    if not kept:
-        return markdown
-    kept.sort(key=lambda x: x[0])
-    return "\n\n".join(text for _, _, text in kept)
+    return "\n\n".join(sections[i] for i in sorted(ranked[:top_k]))
 
 
 def _split_by_headings(markdown: str) -> list[str]:
-    """Split markdown into sections by heading boundaries."""
-    lines = markdown.split("\n")
-    sections: list[str] = []
-    current: list[str] = []
-    for line in lines:
-        if _HEADING_RE.match(line) and current:
-            sections.append("\n".join(current).strip())
-            current = [line]
-        else:
-            current.append(line)
-    if current:
-        sections.append("\n".join(current).strip())
-    return [s for s in sections if s]
-
-
-def _bm25_score(
-    sections: list[str],
-    query_terms: list[str],
-    k1: float = 1.5,
-    b: float = 0.75,
-) -> list[tuple[str, float]]:
-    """Score sections using Okapi BM25."""
-    n = len(sections)
-    tokenized = [tokenize(s) for s in sections]
-    avg_dl = sum(len(t) for t in tokenized) / max(n, 1)
-    df: Counter[str] = Counter()
-    for tokens in tokenized:
-        for term in set(tokens):
-            df[term] += 1
-    results: list[tuple[str, float]] = []
-    for section, tokens in zip(sections, tokenized, strict=True):
-        tf_map: Counter[str] = Counter(tokens)
-        dl = len(tokens)
-        score = 0.0
-        for term in query_terms:
-            if df[term] == 0:
-                continue
-            tf = tf_map[term]
-            idf = math.log((n - df[term] + 0.5) / (df[term] + 0.5) + 1)
-            numerator = tf * (k1 + 1)
-            denominator = tf + k1 * (1 - b + b * dl / max(avg_dl, 1))
-            score += idf * numerator / denominator
-        results.append((section, score))
-    return results
+    sections: list[list[str]] = [[]]
+    for line, is_code in _marked_lines(markdown):
+        if not is_code and re.match(r"#{1,6}\s", line) and sections[-1]:
+            sections.append([])
+        sections[-1].append(line)
+    return [text for section in sections if (text := "\n".join(section).strip("\n"))]

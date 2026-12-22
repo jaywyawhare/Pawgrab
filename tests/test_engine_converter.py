@@ -1,5 +1,3 @@
-"""Tests for HTML conversion."""
-
 from pawgrab.engine.converter import convert, html_to_markdown, html_to_text
 from pawgrab.models.common import OutputFormat
 from pawgrab.utils.text import word_count
@@ -12,12 +10,25 @@ def test_html_to_markdown():
     assert "Some paragraph text." in md
 
 
+def test_markdown_link_label_keeps_card_text_separated():
+    html = '<a href="/item"><h2>Lightweight tent</h2><div>Three-season shelter</div></a>'
+    assert html_to_markdown(html) == "[Lightweight tent Three-season shelter](/item)"
+
+
 def test_html_to_text():
     html = "<h1>Title</h1><p>Some paragraph text.</p>"
     text = html_to_text(html)
     assert "Title" in text
     assert "Some paragraph text." in text
     assert "<" not in text
+
+
+def test_html_to_text_preserves_block_boundaries_and_inline_text():
+    html = (
+        "<h1>Specifications</h1><p>Water<strong>proof</strong><!-- note --> shell<br>Air vents</p>"
+        "<table><tr><td>Capacity</td><td>10 L</td></tr></table><script>hiddenData()</script>"
+    )
+    assert html_to_text(html) == "Specifications\nWaterproof shell\nAir vents\nCapacity\n10 L"
 
 
 def test_convert_markdown():

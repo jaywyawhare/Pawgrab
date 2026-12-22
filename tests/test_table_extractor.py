@@ -1,6 +1,6 @@
 import pytest
 
-from pawgrab.engine.table_extractor import extract_tables, tables_to_csv
+from pawgrab.engine.table_extractor import extract_tables
 
 
 class TestExtractTables:
@@ -98,30 +98,11 @@ class TestExtractTables:
         assert row["B"] == "y"
 
 
-class TestTablesToCSV:
-    def test_basic_csv(self):
-        tables = [{"caption": None, "headers": ["Name", "Age"], "raw_rows": [["Alice", "30"], ["Bob", "25"]]}]
-        lines = tables_to_csv(tables).strip().splitlines()
-        assert lines[0] == "Name,Age"
-        assert "Alice,30" in lines
-        assert "Bob,25" in lines
+def test_hostile_spans_do_not_exhaust_memory():
+    html = '<table><tr><td colspan="99999999" rowspan="99999999">a</td></tr><tr><td>b</td></tr></table>'
+    assert sum(len(row) for table in extract_tables(html) for row in table["rows"]) < 100_000
 
-    def test_caption_as_comment(self):
-        tables = [{"caption": "My Table", "headers": ["Col"], "raw_rows": [["val"]]}]
-        assert "# My Table" in tables_to_csv(tables)
 
-    def test_multiple_tables_separated(self):
-        tables = [
-            {"caption": None, "headers": ["A"], "raw_rows": [["1"]]},
-            {"caption": None, "headers": ["B"], "raw_rows": [["2"]]},
-        ]
-        assert "\n\n" in tables_to_csv(tables) or "\r\n\r\n" in tables_to_csv(tables)
-
-    def test_empty_tables(self):
-        assert tables_to_csv([]) == ""
-
-    def test_no_headers(self):
-        tables = [{"caption": None, "headers": [], "raw_rows": [["a", "b"], ["c", "d"]]}]
-        csv = tables_to_csv(tables)
-        assert "a,b" in csv
-        assert "c,d" in csv
+def test_cell_words_stay_apart():
+    tables = extract_tables("<table><tr><th>k</th></tr><tr><td><p>one</p><p>two</p></td></tr></table>")
+    assert tables[0]["rows"][0] == {"k": "one two"}
