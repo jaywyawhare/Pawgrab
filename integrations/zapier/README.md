@@ -4,8 +4,8 @@ A Zapier integration for a [Pawgrab](https://github.com/jaywyawhare/Pawgrab) ser
 
 | Type | Name |
 |---|---|
-| Action | Scrape URL, Run Agent, Start Crawl |
-| Search | Get Crawl, Search the Web |
+| Action | Scrape URL, Run Agent, Start Agent Job, Answer Question, Start Crawl |
+| Search | Get Crawl, Get Agent Job, Search the Web, Get Product, Get Brand |
 
 ## Install
 
@@ -32,7 +32,8 @@ The connection test calls `/health/capabilities`, which needs the key.
 ## Limits
 
 Zapier stops an action after about 30 seconds. Slow pages, long agent runs and searches with many results can exceed that; use
-**Start Crawl** with a webhook for larger jobs.
+**Start Crawl** or **Start Agent Job** with a webhook for larger jobs. **Answer Question**, **Get Product** and **Get Brand** give up after 25 seconds, and an
+answer cut short by that has `partial` set to true.
 
 ## Status
 

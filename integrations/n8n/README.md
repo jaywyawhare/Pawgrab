@@ -4,10 +4,11 @@ n8n node for a [Pawgrab](https://github.com/jaywyawhare/Pawgrab) server.
 
 | Resource | Operations |
 |---|---|
-| Page | Scrape, Map |
+| Page | Scrape, Get Product, Map |
+| Brand | Get |
 | Crawl | Start, Get |
-| Search | Search Web, Search Index |
-| Agent | Run (the server needs a language model) |
+| Search | Search Web, Search Index, Answer Question (the server needs a language model) |
+| Agent | Run, Start Job, Get Job (the server needs a language model) |
 
 ## Install
 
@@ -41,7 +42,10 @@ whether there are more.
 
 ## What was checked
 
-The node compiles against `n8n-workflow` and passes the rules of n8n's own linter. Every operation was run through `n8n-core`
-against a stand-in server that recorded the requests. It was not tried in the n8n editor.
+The node compiles against `n8n-workflow` and passes the rules of n8n's own linter. Every operation except **Get Product**,
+the brand **Get**, **Answer Question** and the agent's **Start Job** and **Get Job** was run through `n8n-core` against a stand-in
+server that recorded the requests. Those, the options of **Search Web** and **Map**, the sitemap, query string and profile options of
+**Start**, and the browser, document, page output and parse rule options of **Scrape** were only compiled and linted. It was not tried
+in the n8n editor.
 
 n8n only verifies nodes under the MIT licence, so this node cannot be listed as verified.

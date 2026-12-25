@@ -5,7 +5,7 @@ import type {
 	INodeProperties,
 } from 'n8n-workflow';
 
-const KEY_PROTECTED_PATH = '/health/capabilities';
+const PROTECTED_PATH = '/health/capabilities';
 
 export class PawgrabApi implements ICredentialType {
 	name = 'pawgrabApi';
@@ -48,7 +48,7 @@ export class PawgrabApi implements ICredentialType {
 	test: ICredentialTestRequest = {
 		request: {
 			baseURL: '={{$credentials.baseUrl.replace(/\\/+$/, "")}}',
-			url: KEY_PROTECTED_PATH,
+			url: PROTECTED_PATH,
 		},
 	};
 }

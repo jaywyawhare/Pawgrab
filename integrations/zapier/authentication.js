@@ -2,7 +2,7 @@
 
 const { baseUrl } = require('./base-url');
 
-const KEY_PROTECTED_PATH = '/health/capabilities';
+const PROTECTED_PATH = '/health/capabilities';
 
 module.exports = {
   type: 'custom',
@@ -22,6 +22,6 @@ module.exports = {
       helpText: 'The PAWGRAB_API_KEY set on the server.',
     },
   ],
-  test: async (z, bundle) => (await z.request(`${baseUrl(bundle)}${KEY_PROTECTED_PATH}`)).data,
+  test: async (z, bundle) => (await z.request(`${baseUrl(bundle)}${PROTECTED_PATH}`)).data,
   connectionLabel: '{{base_url}}',
 };

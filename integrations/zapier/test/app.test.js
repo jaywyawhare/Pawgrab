@@ -17,8 +17,13 @@ const answers = {
   '/health/capabilities': { status: 'ok' },
   '/scrape': { success: true, url: 'https://example.com/', markdown: '# Hi' },
   '/agent': { success: true, data: {}, sources: [], steps: [], total_tokens: 1 },
+  '/agent/jobs': { job_id: 'fedcbafedcba', status: 'queued', prompt: 'goal' },
+  '/agent/jobs/fedcbafedcba': { job_id: 'fedcbafedcba', status: 'completed', result: { success: true, data: {} } },
   '/crawl': { job_id: 'abcdefabcdef', status: 'queued', url: 'https://example.com/' },
   '/crawl/abcdefabcdef': { job_id: 'abcdefabcdef', status: 'completed', results: [], has_next: false },
+  '/answer': { success: true, answer: 'Yes. [1]', citations: [] },
+  '/product': { success: true, url: 'https://a.com/shoe', is_product_page: true, product: { name: 'Shoe', price: 5 } },
+  '/brand': { success: true, domain: 'a.com', logos: [] },
   '/search': { success: true, results: [{ url: 'https://a.com/', success: true }] },
 };
 
@@ -68,7 +73,47 @@ test('crawl starts a job and get_crawl reads it', async () => {
   assert.equal(found.result[0].status, 'completed');
 });
 
+test('an agent job starts in the background and get_agent_job reads it', async () => {
+  const { result, request } = await run(App.creates.start_agent_job, { prompt: 'goal', urls: ['https://a.com'], only_urls: true, webhook_url: 'https://b.com/hook' });
+  assert.deepEqual(request, { method: 'POST', path: '/agent/jobs', body: { prompt: 'goal', urls: ['https://a.com'], only_urls: true, webhook_url: 'https://b.com/hook' } });
+  const found = await run(App.searches.get_agent_job, { job_id: result.job_id });
+  assert.equal(found.result[0].id, 'fedcbafedcba');
+  assert.equal(found.result[0].status, 'completed');
+});
+
+test('scrape sends browser options and document pages', async () => {
+  const { request } = await run(App.creates.scrape, { url: 'https://example.com', wait_for_selector: '#main', block_popups: true, profile: 'me', pages: '1-3' });
+  assert.deepEqual(request.body, { url: 'https://example.com', wait_for_selector: '#main', block_popups: true, profile: 'me', document: { pages: '1-3' } });
+});
+
+test('scrape turns the chosen outputs and rules into request fields', async () => {
+  const { request } = await run(App.creates.scrape, { url: 'https://example.com', outputs: ['links', 'emails'], parse_rules: '{"title":"h1"}' });
+  assert.deepEqual(request.body, { url: 'https://example.com', links: true, emails: true, parse_rules: { title: 'h1' } });
+});
+
+test('answer stays within the time Zapier allows', async () => {
+  const { result, request } = await run(App.creates.answer, { question: 'Is it?', include_domains: ['a.com'] });
+  assert.equal(result.answer, 'Yes. [1]');
+  assert.deepEqual(request.body, { question: 'Is it?', include_domains: ['a.com'], depth: 'fast', timeout: 25000 });
+});
+
 test('search returns one item per page', async () => {
-  const { result } = await run(App.searches.web_search, { query: 'q', num_results: 1 });
+  const { result, request } = await run(App.searches.web_search, { query: 'q', num_results: 1, vertical: 'news' });
   assert.equal(result[0].id, 'https://a.com/');
+  assert.equal(request.body.vertical, 'news');
+});
+
+test('get_product finds nothing on a page without a product', async () => {
+  const { result } = await run(App.searches.get_product, { url: 'https://a.com/shoe' });
+  assert.deepEqual(result, [{ id: 'https://a.com/shoe', url: 'https://a.com/shoe', name: 'Shoe', price: 5 }]);
+  const found = answers['/product'];
+  answers['/product'] = { success: true, url: 'https://a.com/', is_product_page: false, product: null };
+  assert.deepEqual((await run(App.searches.get_product, { url: 'https://a.com' })).result, []);
+  answers['/product'] = found;
+});
+
+test('get_brand looks up a domain', async () => {
+  const { result, request } = await run(App.searches.get_brand, { domain: 'a.com' });
+  assert.equal(result[0].id, 'a.com');
+  assert.deepEqual(request.body, { domain: 'a.com', timeout: 25000 });
 });
