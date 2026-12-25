@@ -1,11 +1,11 @@
 from unittest.mock import patch
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 
 from pawgrab.config import settings
 from pawgrab.engine import analytics
 from pawgrab.main import create_app
+from tests.conftest import app_client
 
 
 async def test_health_exempt_from_auth(client):
@@ -29,7 +29,7 @@ async def test_metrics_requires_auth_when_key_set():
 
     with patch.object(settings, "api_key", "test-secret-key"):
         app = create_app()
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        async with app_client(app) as c:
             r_noauth = await c.get("/metrics")
             r_auth = await c.get("/metrics", headers={"Authorization": "Bearer test-secret-key"})
     assert r_noauth.status_code == 401
@@ -41,7 +41,7 @@ async def test_bad_request_id_header_is_replaced():
 
     from pawgrab.main import app
 
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+    async with app_client(app) as c:
         resp = await c.get("/health", headers={"X-Request-ID": "bad id\r\ninjected: 1"})
     returned = resp.headers.get("x-request-id", "")
     assert returned != "bad id\r\ninjected: 1"
@@ -53,7 +53,7 @@ async def guarded(monkeypatch):
     """A client for an app that requires the key ``test-secret-key``."""
 
     monkeypatch.setattr(settings, "api_key", "test-secret-key")
-    async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test") as c:
+    async with app_client() as c:
         yield c
 
 
@@ -85,7 +85,7 @@ async def test_host_header_cannot_spoof_a_public_path(guarded):
 async def test_wrong_keys_are_rate_limited_by_address(monkeypatch):
     monkeypatch.setattr(settings, "api_key", "test-secret-key")
     monkeypatch.setattr(settings, "api_rate_limit_rpm", 3)
-    async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test") as c:
+    async with app_client() as c:
         codes = [(await c.get("/usage", headers={"Authorization": f"Bearer guess{i}"})).status_code for i in range(5)]
         assert codes == [401, 401, 401, 429, 429]
         assert (await c.get("/usage", headers={"Authorization": "bearer test-secret-key"})).status_code == 200

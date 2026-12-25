@@ -5,6 +5,7 @@ import pytest
 from pawgrab.config import settings
 from pawgrab.engine import geoip
 from pawgrab.engine.geoip import ProxyGeo, resolve_proxy_geo
+from tests.conftest import http_session
 
 
 @pytest.fixture(autouse=True)
@@ -24,19 +25,6 @@ async def test_no_proxy_returns_none():
     assert await resolve_proxy_geo("") is None
 
 
-def _mock_session(payload):
-    """Build an AsyncSession context manager whose .get returns *payload*."""
-    resp = MagicMock()
-    resp.status_code = 200
-    resp.json = MagicMock(return_value=payload)
-    session = MagicMock()
-    session.get = AsyncMock(return_value=resp)
-    ctx = MagicMock()
-    ctx.__aenter__ = AsyncMock(return_value=session)
-    ctx.__aexit__ = AsyncMock(return_value=False)
-    return ctx
-
-
 async def test_resolves_timezone_and_locale(monkeypatch):
     monkeypatch.setattr(settings, "geoip_coherence", True)
     payload = {
@@ -47,7 +35,7 @@ async def test_resolves_timezone_and_locale(monkeypatch):
         "timezone": "Europe/London",
         "query": "1.2.3.4",
     }
-    with patch("curl_cffi.requests.AsyncSession", return_value=_mock_session(payload)):
+    with patch("curl_cffi.requests.AsyncSession", return_value=http_session(json=lambda: payload)):
         geo = await resolve_proxy_geo("http://proxy:8080")
     assert isinstance(geo, ProxyGeo)
     assert geo.timezone == "Europe/London"
@@ -67,7 +55,7 @@ async def test_brazil_keeps_english_but_offers_portuguese(monkeypatch):
         "timezone": "America/Sao_Paulo",
         "query": "5.6.7.8",
     }
-    with patch("curl_cffi.requests.AsyncSession", return_value=_mock_session(payload)):
+    with patch("curl_cffi.requests.AsyncSession", return_value=http_session(json=lambda: payload)):
         geo = await resolve_proxy_geo("http://br-proxy:8080")
     assert geo.timezone == "America/Sao_Paulo"
     assert "pt-BR" in geo.accept_language
@@ -83,7 +71,7 @@ async def test_result_is_cached(monkeypatch):
         "timezone": "America/New_York",
         "query": "9.9.9.9",
     }
-    ctx = _mock_session(payload)
+    ctx = http_session(json=lambda: payload)
     with patch("curl_cffi.requests.AsyncSession", return_value=ctx) as mk:
         await resolve_proxy_geo("http://cache-proxy:8080")
         await resolve_proxy_geo("http://cache-proxy:8080")
@@ -94,7 +82,7 @@ async def test_result_is_cached(monkeypatch):
 async def test_failed_status_returns_none(monkeypatch):
     monkeypatch.setattr(settings, "geoip_coherence", True)
     payload = {"status": "fail", "message": "private range"}
-    with patch("curl_cffi.requests.AsyncSession", return_value=_mock_session(payload)):
+    with patch("curl_cffi.requests.AsyncSession", return_value=http_session(json=lambda: payload)):
         assert await resolve_proxy_geo("http://bad-proxy:8080") is None
 
 

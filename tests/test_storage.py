@@ -207,7 +207,7 @@ async def test_personal_scrapes_are_not_saved(saved, personal):
 
 
 async def test_session_scrapes_are_not_saved(saved, fake_redis):
-    with patch("pawgrab.engine.sessions.get_session", AsyncMock(return_value={"cookies": {}, "headers": {}})):
+    with patch("pawgrab.engine.sessions.get_session", AsyncMock(return_value={"own_cookies": {}, "site_cookies": {}, "headers": {}})):
         assert (await _scrape(session_id="abc")).success
     assert await saved() == {}
 

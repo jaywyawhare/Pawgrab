@@ -1,22 +1,79 @@
 import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from pawgrab.main import app
+from pawgrab.config import settings
+from pawgrab.engine import activity, live_session
+from pawgrab.main import app, create_app
 from pawgrab.queue import manager
 from pawgrab.utils import url_safety
 
 _real_getaddrinfo = socket.getaddrinfo
 
 
+ADMIN = {"Authorization": "Bearer admin-secret"}
+
+
+def app_client(app=None):
+    """A client of an app, or of a new one that reads the settings as they are now."""
+    return AsyncClient(transport=ASGITransport(app=app or create_app()), base_url="http://test")
+
+
 @pytest.fixture
 async def client():
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as c:
+    async with app_client(app) as c:
         yield c
+
+
+class LocalHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, body=b"", status=200, kind="text/html", **headers):
+        """Answer with a body, its headers and any others."""
+        data = body.encode() if isinstance(body, str) else body
+        self.send_response(status)
+        for name, value in {"Content-Type": kind, "Content-Length": len(data), **headers}.items():
+            self.send_header(name, str(value))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.fixture
+def serve(monkeypatch):
+    """Start local servers that the code under test may reach."""
+    monkeypatch.setattr(settings, "allow_private_urls", True)
+    servers = []
+
+    def start(handler, host="127.0.0.1"):
+        server = ThreadingHTTPServer((host, 0), handler)
+        server.seen, server.base = [], f"http://127.0.0.1:{server.server_port}"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        return server
+
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+def http_session(**reply):
+    """An HTTP session whose every GET gets one reply."""
+    session = MagicMock(get=AsyncMock(return_value=MagicMock(status_code=200, **reply)))
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    return session
+
+
+@pytest.fixture(autouse=True)
+def _empty_activity_log():
+    activity._local.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -132,22 +189,34 @@ class FakeRedis:
     async def srandmember(self, key, count):
         return list(self.data.get(key, ()))[:count]
 
-    async def zrem(self, key, member):
-        self.data.get(key, {}).pop(member, None)
+    async def zrem(self, key, *members):
+        return sum(self.data.get(key, {}).pop(member, None) is not None for member in members)
+
+    hdel = zrem
+
+    async def zrange(self, key, start, stop, desc=False):
+        items = sorted(self.data.get(key, {}), key=self.data.get(key, {}).get, reverse=desc)
+        return items[start : len(items) + stop + 1 if stop < 0 else stop + 1]
 
     async def zrevrange(self, key, start, stop):
-        items = sorted(self.data.get(key, {}), key=self.data.get(key, {}).get, reverse=True)
-        return items[start : stop + 1]
+        return await self.zrange(key, start, stop, desc=True)
 
-    async def zadd(self, key, mapping):
-        self.data.setdefault(key, {}).update(mapping)
+    async def zrangebyscore(self, key, low, high, start, num, withscores=False):
+        items = sorted((v, k) for k, v in self.data.get(key, {}).items() if low <= v <= high)[start : start + num]
+        return [(k, v) if withscores else k for v, k in items]
+
+    async def zadd(self, key, mapping, xx=False):
+        known = self.data.setdefault(key, {})
+        known.update({k: v for k, v in mapping.items() if not xx or k in known})
 
     async def zremrangebyscore(self, key, low, high):
         kept = {k: v for k, v in self.data.get(key, {}).items() if not low <= v <= high}
         self.data[key] = kept
 
     async def hincrby(self, key, field, amount):
-        await self.hset(key, field, int(self.data.get(key, {}).get(field, 0)) + amount)
+        total = int(self.data.get(key, {}).get(field, 0)) + amount
+        await self.hset(key, field, total)
+        return total
 
     async def hincrbyfloat(self, key, field, amount):
         fields = self.data.setdefault(key, {})
@@ -168,6 +237,24 @@ def fake_redis(monkeypatch):
     redis = FakeRedis()
     monkeypatch.setattr(manager, "get_redis", AsyncMock(return_value=redis))
     return redis
+
+
+@pytest.fixture
+async def api(monkeypatch, fake_redis):
+    """A client of a server whose admin key is in ADMIN."""
+    monkeypatch.setattr(settings, "api_key", "admin-secret")
+    monkeypatch.setattr(activity, "_local", type(activity._local)(maxlen=100))
+    async with app_client() as c:
+        yield c
+
+
+@pytest.fixture
+def live_sessions(monkeypatch):
+    """The browser sessions of this process, none at first, on sites whose robots.txt allows everything."""
+    monkeypatch.setattr("pawgrab.engine.robots.is_allowed", AsyncMock(return_value=True))
+    live_session._LIVE.clear()
+    yield
+    live_session._LIVE.clear()
 
 
 @pytest.fixture
