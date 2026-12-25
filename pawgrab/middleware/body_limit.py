@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from fastapi.responses import JSONResponse
+from fastapi import Request
 
 from pawgrab.config import settings
 from pawgrab.exceptions import ErrorCode
-from pawgrab.models.common import ErrorResponse
+from pawgrab.utils.auth import error_response
 
 
 class _BodyTooLargeError(Exception):
@@ -44,5 +44,4 @@ class BodySizeLimitMiddleware:
                 if not too_large:
                     raise
         if too_large:
-            body = ErrorResponse(error=f"Request body exceeds {limit} bytes", code=ErrorCode.VALIDATION_ERROR.value, request_id=scope.get("state", {}).get("request_id"))
-            await JSONResponse(status_code=413, content=body.model_dump())(scope, receive, send)
+            await error_response(Request(scope), 413, ErrorCode.VALIDATION_ERROR, f"Request body exceeds {limit} bytes")(scope, receive, send)

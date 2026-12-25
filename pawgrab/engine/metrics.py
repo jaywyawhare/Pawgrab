@@ -91,6 +91,7 @@ _COUNTERS = {
     "fetch_tier_browser": "Fetches escalated to the stealth browser tier",
     "fetch_tier_proxy": "Fetches escalated to the proxy browser tier",
     "agent_total": "Total agent runs",
+    "answer_total": "Total answered questions",
     "index_hits": "Content-index cache hits served instead of a live fetch",
 }
 _HISTOGRAMS = {

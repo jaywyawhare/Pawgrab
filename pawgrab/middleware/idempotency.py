@@ -9,19 +9,18 @@ from fastapi.responses import JSONResponse, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from pawgrab.exceptions import ErrorCode
-from pawgrab.models.common import ErrorResponse
 from pawgrab.queue import manager
+from pawgrab.utils.auth import error_response
 
 logger = structlog.get_logger()
-IDEMPOTENT_PATHS = {"/crawl", "/batch/scrape", "/batch/extract"}
+IDEMPOTENT_PATHS = {"/crawl", "/batch/scrape", "/batch/extract", "/monitors", "/agent/jobs"}
 _CACHE_TTL = 86400
 _INFLIGHT_TTL = 300
 _MAX_KEY_LENGTH = 255
 
 
 def _refusal(request: Request, status: int, message: str) -> JSONResponse:
-    body = ErrorResponse(error=message, code=ErrorCode.VALIDATION_ERROR.value, request_id=getattr(request.state, "request_id", None))
-    return JSONResponse(status_code=status, content=body.model_dump(), headers={"X-Idempotency-Replay": "false"})
+    return error_response(request, status, ErrorCode.VALIDATION_ERROR, message, headers={"X-Idempotency-Replay": "false"})
 
 
 async def _claim(redis, cache_key: str, body_hash: str) -> dict | None:

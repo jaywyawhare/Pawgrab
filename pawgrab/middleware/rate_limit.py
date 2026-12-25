@@ -7,13 +7,12 @@ import orjson
 import structlog
 from aiolimiter import AsyncLimiter
 from fastapi import Request
-from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from pawgrab.config import settings
+from pawgrab.engine.access import ApiKey
 from pawgrab.exceptions import ErrorCode
-from pawgrab.models.common import ErrorResponse
-from pawgrab.utils.auth import bearer_token, is_api_key
+from pawgrab.utils.auth import bearer_token, error_response, is_api_key
 
 logger = structlog.get_logger()
 _SKIP_PATHS = {"/health", "/status", "/docs", "/openapi.json", "/redoc", "/metrics"}
@@ -37,6 +36,7 @@ class APIRateLimitMiddleware(BaseHTTPMiddleware):
         self._limiters: dict[str, tuple[AsyncLimiter, float]] = {}
         self._last_cleanup = time.monotonic()
         self._key_limits: dict[str, int] = {}
+        self._managed_limits: dict[str, int] = {}
         self._load_key_limits()
 
     def _load_key_limits(self):
@@ -55,6 +55,11 @@ class APIRateLimitMiddleware(BaseHTTPMiddleware):
             logger.warning("api_rate_limits_ignored", reason="limits must be positive integers", ignored=len(limits) - len(self._key_limits))
 
     def _get_client_key(self, request: Request) -> str:
+        managed = getattr(request.state, "api_key", None)
+        if isinstance(managed, ApiKey):
+            if managed.rate_limit_rpm:
+                self._managed_limits[managed.id] = managed.rate_limit_rpm
+            return f"managed:{managed.id}"
         token = bearer_token(request)
         if token and (is_api_key(token) or token in self._key_limits):
             return f"key:{token}"
@@ -69,7 +74,9 @@ class APIRateLimitMiddleware(BaseHTTPMiddleware):
     async def _get_limiter(self, key: str) -> AsyncLimiter:
         now = time.monotonic()
         entry = self._limiters.get(key)
-        limiter = entry[0] if entry else AsyncLimiter(self._key_limits.get(key[4:], self._rpm) if key.startswith("key:") else self._rpm, 60)
+        kind, _, name = key.partition(":")
+        limits = {"key": self._key_limits, "managed": self._managed_limits}.get(kind, {})
+        limiter = entry[0] if entry else AsyncLimiter(limits.get(name, self._rpm), 60)
         self._limiters[key] = (limiter, now)
         if entry is None and now - self._last_cleanup > _CLEANUP_INTERVAL:
             self._last_cleanup = now
@@ -83,20 +90,8 @@ class APIRateLimitMiddleware(BaseHTTPMiddleware):
         limiter = await self._get_limiter(key)
         limit = str(int(limiter.max_rate))
         if not limiter.has_capacity():
-            return JSONResponse(
-                status_code=429,
-                content=ErrorResponse(
-                    error="Rate limit exceeded",
-                    code=ErrorCode.RATE_LIMITED.value,
-                    details=f"Limit: {limit} requests per minute",
-                    request_id=getattr(request.state, "request_id", None),
-                ).model_dump(),
-                headers={
-                    "Retry-After": "60",
-                    "X-RateLimit-Limit": limit,
-                    "X-RateLimit-Remaining": "0",
-                },
-            )
+            headers = {"Retry-After": "60", "X-RateLimit-Limit": limit, "X-RateLimit-Remaining": "0"}
+            return error_response(request, 429, ErrorCode.RATE_LIMITED, "Rate limit exceeded", f"Limit: {limit} requests per minute", headers)
         await limiter.acquire()
         remaining = max(0, int(limiter.max_rate - getattr(limiter, "_level", 0)))
         response = await call_next(request)
