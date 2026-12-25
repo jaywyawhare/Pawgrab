@@ -19,6 +19,12 @@ class ErrorCode(StrEnum):
     AGENT_FAILED = "agent_failed"
     INDEX_UNAVAILABLE = "index_unavailable"
     SESSION_EXPIRED = "session_expired"
+    UNSUPPORTED_DOCUMENT = "unsupported_document"
+    DOCUMENT_UNREADABLE = "document_unreadable"
+    PROFILE_BUSY = "profile_busy"
+    PROFILE_UNREADABLE = "profile_unreadable"
+    INSUFFICIENT_SCOPE = "insufficient_scope"
+    DOMAIN_NOT_ALLOWED = "domain_not_allowed"
     INTERNAL_ERROR = "internal_error"
 
 

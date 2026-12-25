@@ -104,6 +104,8 @@ class Settings(BaseSettings):
     search_engine_timeout: float = Field(default=12.0, ge=1.0, le=60.0)
 
     search_instant_answers: bool = True
+    github_token: str = ""
+    openalex_api_key: str = ""
     webhook_timeout: int = Field(default=15, ge=1, le=120)
     webhook_retries: int = Field(default=3, ge=0, le=10)
 
@@ -119,8 +121,13 @@ class Settings(BaseSettings):
     checkpoint_interval: int = Field(default=10, ge=1, le=100)
 
     job_ttl_seconds: int = Field(default=14400, ge=3600)
+    crawl_max_pages: int = Field(default=10_000, ge=1, le=100_000)
+    batch_max_urls: int = Field(default=10_000, ge=1, le=100_000)
+    max_job_duration: int = Field(default=21_600, ge=60, le=72_000)
+    max_job_result_bytes: int = Field(default=100 * 1024 * 1024, ge=1024 * 1024)
     sse_max_duration: int = Field(default=3600, ge=60, le=86400)
     cache_ttl: int = Field(default=0, ge=0)
+    brand_cache_ttl: int = Field(default=604_800, ge=0)
     max_timeout: int = Field(default=120000, ge=1000)
     mcp_api_url: str = "http://localhost:8000"
     plugins: str = ""
@@ -142,10 +149,22 @@ class Settings(BaseSettings):
 
     live_session_ttl: int = Field(default=300, ge=10, le=3600)
     live_session_max: int = Field(default=20, ge=1, le=200)
+    live_session_max_lifetime: int = Field(default=3600, ge=30, le=86400)
+    profile_encryption_key: str = ""
 
     index_enabled: bool = True
     index_ttl: int = Field(default=604_800, ge=0)
     index_max_entries: int = Field(default=10_000, ge=100)
+
+    monitors_max: int = Field(default=500, ge=1, le=10_000)
+    api_user_agent: str = "Pawgrab/0.2 (self-hosted web scraping API)"
+    nominatim_url: str = "https://nominatim.openstreetmap.org"
+    document_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024)
+    document_max_pages: int = Field(default=1000, ge=1, le=10_000)
+    document_timeout: float = Field(default=60.0, ge=5.0, le=600.0)
+    document_concurrency: int = Field(default=2, ge=1, le=32)
+    document_ocr_max_pages: int = Field(default=20, ge=1, le=500)
+    document_ocr_languages: str = Field(default="eng", pattern=r"^\w+(\+\w+)*$")
 
 
 settings = Settings()
