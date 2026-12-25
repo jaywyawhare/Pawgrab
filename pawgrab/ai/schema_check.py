@@ -5,6 +5,9 @@ from collections.abc import Callable
 from typing import Any
 
 import regex
+from jsonschema import Draft202012Validator, FormatChecker, SchemaError, ValidationError
+from jsonschema.validators import extend, validator_for
+from jsonschema_specifications import REGISTRY
 
 _MAX_CHECK_S = 2.0
 SLOW = "the schema takes too long to check"
@@ -35,12 +38,7 @@ def _matches(pattern: str, text: str, left: Callable[[], float]) -> bool:
 
 
 def schema_problem(schema: dict[str, Any]) -> str | None:
-    """Why a schema is not valid JSON Schema, or None. Says nothing without ``jsonschema``."""
-    try:
-        from jsonschema import Draft202012Validator, FormatChecker, SchemaError
-        from jsonschema.validators import validator_for
-    except ModuleNotFoundError:
-        return None
+    """Why a schema is not valid JSON Schema, or None."""
     formats = FormatChecker(formats=())
     formats.checks("regex", raises=regex.error)(lambda pattern: not isinstance(pattern, str) or bool(regex.compile(pattern)))
     try:
@@ -54,10 +52,6 @@ def schema_problem(schema: dict[str, Any]) -> str | None:
 
 def bounded_validator(schema: dict[str, Any]):
     """A jsonschema validator whose patterns and references cannot run for long, and that fetches no remote schema."""
-    from jsonschema import Draft202012Validator, ValidationError
-    from jsonschema.validators import extend, validator_for
-    from jsonschema_specifications import REGISTRY
-
     base = validator_for(schema, default=Draft202012Validator)
     left = time_check()
 

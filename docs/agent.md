@@ -18,7 +18,7 @@ goal and, optionally, a JSON schema. It replaces the removed `/extract` endpoint
 | `max_tokens` | int | null | Stop reading near this many estimated model tokens, 2000 to 5000000, and answer from what was read. It is a target, not a hard cap |
 | `max_seconds` | int | null | Time limit for the run, 5 to 7200. The limits of the server still apply |
 
-`prompt` takes up to 20,000 characters, `urls` 100 entries and `schema` 100,000 bytes. `schema` must describe an object. A schema that is not valid is refused with `422` before any page is read when the `jsonschema` package is installed. So is a `max_tokens` that the prompt and schema alone would use up by half.
+`prompt` takes up to 20,000 characters, `urls` 100 entries and `schema` 100,000 bytes. `schema` must describe an object. A schema that is not valid is refused with `422` before any page is read. So is a `max_tokens` that the prompt and schema alone would use up by half.
 
 ## How it works
 

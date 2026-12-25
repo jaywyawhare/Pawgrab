@@ -2,25 +2,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from typing import Any
 
 import orjson
+from jsonschema.exceptions import best_match
 
-from pawgrab.ai.schema_check import bounded_validator, time_check
+from pawgrab.ai.schema_check import bounded_validator
 
 NOT_CONFIGURED = "LLM provider unavailable: configure PAWGRAB_OPENAI_API_KEY (or another provider)"
 _FENCE_RE = re.compile(r"^```\w*\s*\n(.*?)\n?\s*```$", re.DOTALL)
 _PERMANENT_STATUS = frozenset({400, 401, 403, 404, 405, 413, 422})
-_TYPES: dict[str, type | tuple[type, ...]] = {
-    "object": dict,
-    "array": list,
-    "string": str,
-    "boolean": bool,
-    "null": type(None),
-    "integer": int,
-    "number": (int, float),
-}
 
 
 class LLMPermanentError(RuntimeError):
@@ -90,66 +81,12 @@ def check_required(data: Any, schema: dict[str, Any] | None) -> None:
 
 
 def schema_error(data: Any, schema: dict[str, Any]) -> str | None:
-    """First JSON Schema violation, or None. Never fetches a ``$ref``. Checks only common keywords without ``jsonschema``."""
+    """First JSON Schema violation, or None. Never fetches a ``$ref``."""
     try:
-        try:
-            from jsonschema.exceptions import best_match
-
-            validator = bounded_validator(schema)
-        except ModuleNotFoundError:
-            return _check(data, schema, schema, "$", time_check())
-        error = best_match(validator.iter_errors(data))
+        error = best_match(bounded_validator(schema).iter_errors(data))
         return error.message if error else None
     except Exception as exc:
         return getattr(exc, "message", None) or str(exc) or type(exc).__name__
-
-
-def _is_type(value: Any, name: str) -> bool:
-    if isinstance(value, bool) and name in ("integer", "number"):
-        return False
-    if name == "integer" and isinstance(value, float):
-        return value.is_integer()
-    return isinstance(value, _TYPES.get(name, object))
-
-
-def _check(value: Any, schema: Any, root: dict[str, Any], path: str, left: Callable[[], float]) -> str | None:
-    left()
-    if not isinstance(schema, dict):
-        return f"{path}: not allowed" if schema is False else None
-    ref = schema.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/"):
-        target: Any = root
-        for part in ref[2:].split("/"):
-            target = target.get(part) if isinstance(target, dict) else None
-        if isinstance(target, dict) and target is not schema and "$ref" not in target:
-            error = _check(value, target, root, path, left)
-            if error:
-                return error
-    options = schema.get("anyOf") or schema.get("oneOf")
-    if options and all(_check(value, option, root, path, left) for option in options):
-        return f"{path}: matches none of the allowed schemas"
-    types = schema.get("type")
-    if types and not any(_is_type(value, t) for t in ([types] if isinstance(types, str) else types)):
-        return f"{path}: expected {types}, got {type(value).__name__}"
-    if "enum" in schema and value not in schema["enum"]:
-        return f"{path}: {value!r} is not one of {schema['enum']}"
-    if isinstance(value, dict):
-        for key in schema.get("required", []):
-            if key not in value:
-                return f"{path}: '{key}' is a required property"
-        properties = schema.get("properties") or {}
-        for key, item in value.items():
-            if key not in properties and schema.get("additionalProperties") is False:
-                return f"{path}: unexpected property '{key}'"
-            error = _check(item, properties.get(key), root, f"{path}.{key}", left)
-            if error:
-                return error
-    if isinstance(value, list):
-        for i, item in enumerate(value):
-            error = _check(item, schema.get("items"), root, f"{path}[{i}]", left)
-            if error:
-                return error
-    return None
 
 
 def strict_compatible(schema: Any) -> bool:

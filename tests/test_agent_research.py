@@ -1,5 +1,4 @@
 import asyncio
-import sys
 import time
 
 import pytest
@@ -162,14 +161,8 @@ SLOW = [
 ]
 
 
-@pytest.mark.parametrize("installed", [True, False])
 @pytest.mark.parametrize("schema", SLOW)
-def test_checking_an_answer_never_takes_long(monkeypatch, schema, installed):
-    if not installed:
-        monkeypatch.setitem(sys.modules, "jsonschema", None)
-        monkeypatch.setitem(sys.modules, "jsonschema.exceptions", None)
-    else:
-        pytest.importorskip("jsonschema")
+def test_checking_an_answer_never_takes_long(schema):
     evil = "a" * 60 + "!"
     started = time.monotonic()
     schema_error({"p": evil if "pattern" in str(schema) else 1, evil: 1}, schema)
@@ -177,7 +170,6 @@ def test_checking_an_answer_never_takes_long(monkeypatch, schema, installed):
 
 
 def test_bounded_check_agrees_with_the_standard():
-    pytest.importorskip("jsonschema")
     schema = {"type": "object", "properties": {"a": {"pattern": "^x"}}, "patternProperties": {"^n_": {"type": "number"}}, "additionalProperties": False}
     assert schema_error({"a": "xy", "n_1": 2}, schema) is None
     assert "does not match" in schema_error({"a": "y"}, schema)
@@ -202,7 +194,6 @@ async def test_unusable_schemas_are_a_422(client, schema):
 
 @pytest.mark.parametrize("schema", [{"properties": {"a": {"type": "strng"}}}, {"required": "a"}, {"properties": {"a": {"pattern": "("}}}, {"patternProperties": {"(": {}}}])
 async def test_invalid_json_schema_is_refused_before_any_work(client, monkeypatch, schema):
-    pytest.importorskip("jsonschema")
     monkeypatch.setattr("pawgrab.ai.extractor.get_provider", lambda: pytest.fail("the run started"))
     for path in ("/agent", "/agent/jobs"):
         response = await client.post(path, json={"prompt": "x", "schema": schema})

@@ -368,7 +368,6 @@ async def test_a_baseline_that_cannot_be_stored_ends_the_run(client, redis, pool
 
 
 def test_a_schema_check_never_fetches_references_and_limits_patterns(site):
-    pytest.importorskip("jsonschema")
     assert schema_error({"a": 1}, {"type": "object", "properties": {"a": {"$ref": f"{site.url}/schema"}}})
     assert not site.hits
     started = time.monotonic()

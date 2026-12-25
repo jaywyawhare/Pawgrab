@@ -192,7 +192,7 @@ def test_context_keeps_every_part():
     assert "A" in context and "B" in context and "### Validation error: price" in context
 
 
-def test_schema_checked_without_jsonschema():
+def test_schema_references_within_the_schema_are_checked():
     schema = {"type": "object", "required": ["tiers"], "properties": {"tiers": {"type": "array", "items": {"$ref": "#/$defs/T"}}}, "$defs": {"T": {"type": "number"}}}
     assert agent_mod._validate({"tiers": [1, 2.5]}, schema) == (True, None)
     assert agent_mod._validate({"tiers": ["x"]}, schema)[0] is False
