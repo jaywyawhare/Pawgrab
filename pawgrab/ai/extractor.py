@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 from functools import reduce
 from typing import Any
 
 import orjson
 import structlog
 
-from pawgrab.ai import chunking
+from pawgrab.ai.chunking import split_by_chars
 from pawgrab.ai.output import LLMNotConfiguredError
 from pawgrab.ai.providers import get_llm_provider
 from pawgrab.config import settings
 from pawgrab.engine.cleaner import extract_content
 from pawgrab.engine.converter import html_to_markdown
+from pawgrab.engine.documents.service import fill_html
 from pawgrab.engine.fetcher import fetch_page
 from pawgrab.utils.rate_limiter import guard_url
 
@@ -35,57 +37,19 @@ async def extract_from_url(
     json_schema: dict[str, Any] | None = None,
     timeout: int = 30_000,
     browser_pool: object | None = None,
-    chunk_strategy: str | None = None,
-    chunk_size: int = 4000,
-    chunk_overlap: int = 200,
 ) -> dict[str, Any]:
-    """Fetch a page and extract structured data from its main content.
-    @param chunk_strategy str - fixed, sliding or semantic, None to split only when too long
-    """
+    """Fetch a page and extract structured data from its main content, in pieces when it is too long for one LLM call."""
     await guard_url(url)
     result = await fetch_page(url, timeout=timeout, browser_pool=browser_pool)
     if result.challenge and result.challenge.detected:
         raise RuntimeError(f"Blocked by the site's bot protection ({result.challenge.challenge_type}, HTTP {result.status_code})")
-    cleaned = extract_content(result.html, url=result.url)
-    markdown = html_to_markdown(cleaned.content_html)
+    await fill_html(result)
+    markdown = await asyncio.to_thread(lambda: html_to_markdown(extract_content(result.html, url=result.url).content_html))
     provider = get_provider()
-    if chunk_strategy:
-        return await _chunked_extract(
-            markdown,
-            prompt,
-            provider,
-            schema_hint=schema_hint,
-            json_schema=json_schema,
-            chunk_strategy=chunk_strategy,
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
     room = await provider.prompt_limit() - len(prompt) - len(orjson.dumps(json_schema or schema_hint or {}, default=str)) - 500
     if len(markdown) > room >= _MIN_CHUNK_CHARS:
-        return await _extract_chunks(chunking.split_by_chars(markdown, room), prompt, provider, schema_hint=schema_hint, json_schema=json_schema)
+        return await _extract_chunks(split_by_chars(markdown, room), prompt, provider, schema_hint=schema_hint, json_schema=json_schema)
     return await provider.extract(markdown, prompt, schema_hint, json_schema=json_schema)
-
-
-async def _chunked_extract(
-    markdown: str,
-    prompt: str,
-    provider,
-    *,
-    schema_hint: dict[str, Any] | None = None,
-    json_schema: dict[str, Any] | None = None,
-    chunk_strategy: str = "fixed",
-    chunk_size: int = 4000,
-    chunk_overlap: int = 200,
-) -> dict[str, Any]:
-    """Split the page with a chunking strategy and extract from each chunk."""
-    chunks = chunking.get_chunker(chunk_strategy, chunk_size=chunk_size, overlap=chunk_overlap).chunk(markdown)
-    if len(chunks) <= 1:
-        return await provider.extract(markdown, prompt, schema_hint, json_schema=json_schema)
-
-    if len(chunks) > settings.llm_max_chunks:
-        chunks = chunking.pack_chunks(chunks, chunk_size)
-    logger.info("chunked_extraction", num_chunks=len(chunks), strategy=chunk_strategy)
-    return await _extract_chunks(chunks, prompt, provider, schema_hint=schema_hint, json_schema=json_schema)
 
 
 async def _extract_chunks(

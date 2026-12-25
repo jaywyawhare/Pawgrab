@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 import orjson
 
+from pawgrab.ai.schema_check import bounded_validator, time_check
+
+NOT_CONFIGURED = "LLM provider unavailable: configure PAWGRAB_OPENAI_API_KEY (or another provider)"
 _FENCE_RE = re.compile(r"^```\w*\s*\n(.*?)\n?\s*```$", re.DOTALL)
 _PERMANENT_STATUS = frozenset({400, 401, 403, 404, 405, 413, 422})
 _TYPES: dict[str, type | tuple[type, ...]] = {
@@ -31,7 +35,7 @@ def api_error(provider: str, exc: Exception) -> RuntimeError:
     """Wrap an SDK exception, marking whether a retry can help."""
     status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
     kind = LLMNotConfiguredError if status == 401 else LLMPermanentError if status in _PERMANENT_STATUS else RuntimeError
-    return kind(f"{provider} API error: {exc}")
+    return kind(f"{provider} refused the configured API key" if status == 401 else f"{provider} API error: {exc}")
 
 
 def drop_rejected_param(params: dict[str, Any], exc: Exception) -> bool:
@@ -86,16 +90,18 @@ def check_required(data: Any, schema: dict[str, Any] | None) -> None:
 
 
 def schema_error(data: Any, schema: dict[str, Any]) -> str | None:
-    """First JSON Schema violation, or None. Checks only common keywords without ``jsonschema``."""
+    """First JSON Schema violation, or None. Never fetches a ``$ref``. Checks only common keywords without ``jsonschema``."""
     try:
-        import jsonschema
-    except ModuleNotFoundError:
-        return _check(data, schema, schema, "$")
-    try:
-        jsonschema.validate(data, schema)
+        try:
+            from jsonschema.exceptions import best_match
+
+            validator = bounded_validator(schema)
+        except ModuleNotFoundError:
+            return _check(data, schema, schema, "$", time_check())
+        error = best_match(validator.iter_errors(data))
+        return error.message if error else None
     except Exception as exc:
-        return getattr(exc, "message", str(exc))
-    return None
+        return getattr(exc, "message", None) or str(exc) or type(exc).__name__
 
 
 def _is_type(value: Any, name: str) -> bool:
@@ -106,7 +112,8 @@ def _is_type(value: Any, name: str) -> bool:
     return isinstance(value, _TYPES.get(name, object))
 
 
-def _check(value: Any, schema: Any, root: dict[str, Any], path: str) -> str | None:
+def _check(value: Any, schema: Any, root: dict[str, Any], path: str, left: Callable[[], float]) -> str | None:
+    left()
     if not isinstance(schema, dict):
         return f"{path}: not allowed" if schema is False else None
     ref = schema.get("$ref")
@@ -115,11 +122,11 @@ def _check(value: Any, schema: Any, root: dict[str, Any], path: str) -> str | No
         for part in ref[2:].split("/"):
             target = target.get(part) if isinstance(target, dict) else None
         if isinstance(target, dict) and target is not schema and "$ref" not in target:
-            error = _check(value, target, root, path)
+            error = _check(value, target, root, path, left)
             if error:
                 return error
     options = schema.get("anyOf") or schema.get("oneOf")
-    if options and all(_check(value, option, root, path) for option in options):
+    if options and all(_check(value, option, root, path, left) for option in options):
         return f"{path}: matches none of the allowed schemas"
     types = schema.get("type")
     if types and not any(_is_type(value, t) for t in ([types] if isinstance(types, str) else types)):
@@ -134,12 +141,12 @@ def _check(value: Any, schema: Any, root: dict[str, Any], path: str) -> str | No
         for key, item in value.items():
             if key not in properties and schema.get("additionalProperties") is False:
                 return f"{path}: unexpected property '{key}'"
-            error = _check(item, properties.get(key), root, f"{path}.{key}")
+            error = _check(item, properties.get(key), root, f"{path}.{key}", left)
             if error:
                 return error
     if isinstance(value, list):
         for i, item in enumerate(value):
-            error = _check(item, schema.get("items"), root, f"{path}[{i}]")
+            error = _check(item, schema.get("items"), root, f"{path}[{i}]", left)
             if error:
                 return error
     return None

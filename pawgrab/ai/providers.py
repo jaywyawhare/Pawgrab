@@ -62,23 +62,20 @@ class AnthropicProvider(LLMProvider):
             self._client = anthropic.AsyncAnthropic(api_key=self._api_key, timeout=_TIMEOUT_S, max_retries=0)
         return self._client
 
-    async def extract(self, content: str, prompt: str, schema_hint: dict | None = None, json_schema: dict | None = None) -> dict[str, Any]:
-        user_message = build_extraction_prompt(content, prompt, json_schema or schema_hint, max_chars=self.max_prompt_chars)
+    async def _complete(self, **kwargs):
         client = self._get_client()
         while True:
             try:
-                response = await client.messages.create(
-                    model=self._model,
-                    system=_JSON_SYSTEM_PROMPT,
-                    messages=[{"role": "user", "content": user_message}],
-                    **self._params,
-                )
-                break
+                return await client.messages.create(model=self._model, **self._params, **kwargs)
             except Exception as exc:
                 if drop_rejected_param(self._params, exc):
                     continue
                 logger.error("anthropic_api_error", error=str(exc))
                 raise api_error("Anthropic", exc) from exc
+
+    async def extract(self, content: str, prompt: str, schema_hint: dict | None = None, json_schema: dict | None = None) -> dict[str, Any]:
+        user_message = build_extraction_prompt(content, prompt, json_schema or schema_hint, max_chars=self.max_prompt_chars)
+        response = await self._complete(system=_JSON_SYSTEM_PROMPT, messages=[{"role": "user", "content": user_message}])
         if response.stop_reason == "refusal":
             raise LLMPermanentError("LLM refused the request")
         raw = "".join(block.text for block in response.content if isinstance(getattr(block, "text", None), str))
