@@ -4,10 +4,11 @@ import html
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from pawgrab.engine.reader_http import reader_get
+from pawgrab.engine.sites.social import reply_tree
 from pawgrab.utils.url_safety import host_matches
 
 _MAX_COMMENTS = 200
-_MAX_DEPTH = 6
+_MAX_DEPTH = 7
 
 
 def is_reddit(url: str) -> bool:
@@ -52,33 +53,19 @@ def _post(data: dict) -> dict:
     }
 
 
+def _children(listing: object) -> list[dict]:
+    return listing.get("data", {}).get("children", []) if isinstance(listing, dict) else []
+
+
+def _comment(child: dict) -> dict | None:
+    if child.get("kind") != "t1":
+        return None
+    d = child.get("data", {})
+    return {"author": d.get("author"), "body": _unescape(d.get("body")), "score": d.get("score"), "created_utc": d.get("created_utc"), "replies": []}
+
+
 def _comments(listing: dict) -> list[dict]:
-    """The comment tree as nested dicts, filled level by level up to the comment and depth caps."""
-    top: list[dict] = []
-    remaining = _MAX_COMMENTS
-    level = [(listing, top)]
-    for _ in range(_MAX_DEPTH + 1):
-        following = []
-        for replies, siblings in level:
-            for child in replies.get("data", {}).get("children", []):
-                if child.get("kind") != "t1":
-                    continue
-                if not remaining:
-                    return top
-                remaining -= 1
-                d = child.get("data", {})
-                node = {
-                    "author": d.get("author"),
-                    "body": _unescape(d.get("body")),
-                    "score": d.get("score"),
-                    "created_utc": d.get("created_utc"),
-                    "replies": [],
-                }
-                siblings.append(node)
-                if isinstance(d.get("replies"), dict):
-                    following.append((d["replies"], node["replies"]))
-        level = following
-    return top
+    return reply_tree(_children(listing), lambda child: _children(child.get("data", {}).get("replies")), _comment, _MAX_COMMENTS, _MAX_DEPTH)
 
 
 async def fetch_reddit(url: str, *, limit: int = 50) -> dict:
@@ -88,7 +75,7 @@ async def fetch_reddit(url: str, *, limit: int = 50) -> dict:
         raise ValueError(f"Reddit returned HTTP {resp.status_code}")
     payload = resp.json()
     if isinstance(payload, list) and len(payload) == 2:
-        children = payload[0].get("data", {}).get("children", [])
+        children = _children(payload[0])
         if not children:
             raise ValueError("Reddit post not found")
         return {
@@ -97,6 +84,6 @@ async def fetch_reddit(url: str, *, limit: int = 50) -> dict:
             "comments": _comments(payload[1]),
         }
     if isinstance(payload, dict) and payload.get("kind") == "Listing":
-        posts = [_post(c.get("data", {})) for c in payload.get("data", {}).get("children", []) if c.get("kind") == "t3"]
+        posts = [_post(c.get("data", {})) for c in _children(payload) if c.get("kind") == "t3"]
         return {"kind": "listing", "posts": posts[:limit]}
     raise ValueError("unrecognized Reddit response")

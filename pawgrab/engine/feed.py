@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import html
 import re
 from xml.etree.ElementTree import ParseError
@@ -129,7 +130,11 @@ async def fetch_feed(url: str, *, limit: int = 50) -> dict:
     resp = await reader_get(url)
     if resp.status_code != 200:
         raise ValueError(f"feed returned HTTP {resp.status_code}")
-    root = _parse_xml(_decode(resp.content, resp.headers.get("content-type") or ""))
+    return await asyncio.to_thread(_read_feed, resp.content, resp.headers.get("content-type") or "", str(resp.url), limit)
+
+
+def _read_feed(content: bytes, content_type: str, url: str, limit: int) -> dict:
+    root = _parse_xml(_decode(content, content_type))
     tag = root.tag.split("}")[-1].lower()
     if tag == "feed":
         feed = _parse_atom(root, limit)
@@ -139,6 +144,6 @@ async def fetch_feed(url: str, *, limit: int = 50) -> dict:
         raise ValueError(f"not an RSS or Atom feed (root <{tag}>)")
     for node in (feed, *feed["items"]):
         if node["link"]:
-            node["link"] = absolute_url(node["link"], str(resp.url))
+            node["link"] = absolute_url(node["link"], url)
     feed["count"] = len(feed["items"])
     return feed

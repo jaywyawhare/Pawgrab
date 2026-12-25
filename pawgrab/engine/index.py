@@ -13,6 +13,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from pawgrab.config import settings
+from pawgrab.engine import access
 from pawgrab.engine.ranking import bm25_from_counts
 from pawgrab.utils.text import term_pattern, tokenize
 
@@ -23,6 +24,7 @@ _PREFIX = "pawgrab:index:"
 _KEYSET = f"{_PREFIX}__keys__"
 
 _READ_BATCH = 50
+_SUMMARY_BATCH = 500
 _EVICT_SAMPLE = 20
 _LOCAL_MAX = 500
 
@@ -46,7 +48,7 @@ async def _redis():
         return None
 
 
-async def upsert(url: str, markdown: str, title: str = "") -> bool:
+async def upsert(url: str, markdown: str, title: str = "", description: str = "", *, final_url: str = "") -> bool:
     """Index or refresh a page.
     @return bool - whether new content was written
     """
@@ -58,11 +60,13 @@ async def upsert(url: str, markdown: str, title: str = "") -> bool:
     entry = {
         "url": url,
         "title": (title or "")[:300],
+        "description": (description or "")[:500],
         "markdown": markdown[:200_000],
         "markdown_hash": content_hash,
         "word_count": len(markdown.split()),
         "fetched_at": int(time.time()),
         "domain": _domain(url),
+        "final_url": final_url or url,
     }
     key = _key(url)
     redis = await _redis()
@@ -147,7 +151,8 @@ async def search(query: str, k: int = 10, include_content: bool = False) -> list
     counts: list[Counter[str]] = []
     pattern = term_pattern(terms)
     lengths: list[int] = []
-    async for batch in _scan("url", "markdown"):
+    async for batch in _scan("url", "markdown", "final_url"):
+        batch = [entry for entry in batch if _readable(entry)]
         pages = [entry["markdown"] or "" for entry in batch]
         urls += [entry["url"] for entry in batch]
         lengths += map(len, pages)
@@ -172,17 +177,46 @@ async def search(query: str, k: int = 10, include_content: bool = False) -> list
     return hits
 
 
+def _readable(entry: dict) -> bool:
+    """Whether the caller's key may read a page, both where it was asked for and where it ended up."""
+    return access.allows(entry.get("url") or "") and access.allows(entry.get("final_url") or entry.get("url") or "")
+
+
 async def get(url: str) -> dict | None:
     key = _key(url)
     redis = await _redis()
-    if redis is None:
-        return _local.get(key)
     try:
-        return await redis.hgetall(key) or None
+        entry = await redis.hgetall(key) if redis is not None else _local.get(key)
     except _UNREACHABLE:
-        return _local.get(key)
+        entry = _local.get(key)
     except Exception:
         return None
+    return entry if entry and _readable(entry) else None
+
+
+async def summaries(urls: list[str]) -> dict[str, dict[str, str]]:
+    """Titles and descriptions of the given pages, for those that are indexed."""
+    if not settings.index_enabled:
+        return {}
+    fields = ("title", "description")
+    found: dict[str, dict[str, str]] = {}
+    redis = await _redis()
+    try:
+        for start in range(0, len(urls) if redis is not None else 0, _SUMMARY_BATCH):
+            batch = urls[start : start + _SUMMARY_BATCH]
+            pipe = redis.pipeline(transaction=False)
+            for url in batch:
+                pipe.hmget(_key(url), *fields, "url", "final_url")
+            rows = await pipe.execute()
+            for url, (title, description, *address) in zip(batch, rows, strict=True):
+                if (title or description) and _readable(dict(zip(("url", "final_url"), address, strict=True))):
+                    found[url] = {"title": title, "description": description}
+    except Exception as exc:
+        logger.debug("index_summaries_failed", error=str(exc))
+    for url in urls if _local else ():
+        if (entry := _local.get(_key(url))) and _readable(entry):
+            found.setdefault(url, {field: entry.get(field, "") for field in fields})
+    return found
 
 
 async def stats() -> dict:

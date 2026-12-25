@@ -7,11 +7,11 @@ import pytest
 from pawgrab.engine.diff import (
     _MAX_CONTENT_CACHE,
     _content_cache,
-    _content_hash,
     _diff_summary,
     _pixel_diff_percentage,
     compare_content,
     compare_screenshots,
+    content_hash,
     load_content,
     settings,
     store_content,
@@ -21,13 +21,13 @@ from pawgrab.models.monitor import ChangeType
 
 class TestContentHash:
     def test_deterministic(self):
-        assert _content_hash("hello") == _content_hash("hello")
+        assert content_hash("hello") == content_hash("hello")
 
     def test_different_texts_differ(self):
-        assert _content_hash("hello") != _content_hash("world")
+        assert content_hash("hello") != content_hash("world")
 
     def test_returns_sha256_hex(self):
-        h = _content_hash("test")
+        h = content_hash("test")
         assert len(h) == 64
         int(h, 16)
 
@@ -60,7 +60,7 @@ class TestCompareContent:
         url = "https://example.com/page"
         text = "static content"
 
-        _content_cache[url] = {"hash": _content_hash(text), "word_count": 2, "text": text}
+        _content_cache[url] = {"hash": content_hash(text), "word_count": 2, "text": text}
 
         result = compare_content(url, text)
         assert result.change_type == ChangeType.UNCHANGED
@@ -71,7 +71,7 @@ class TestCompareContent:
         old_text = "old content here"
         new_text = "new content here"
 
-        _content_cache[url] = {"hash": _content_hash(old_text), "word_count": 3, "text": old_text}
+        _content_cache[url] = {"hash": content_hash(old_text), "word_count": 3, "text": old_text}
 
         result = compare_content(url, new_text)
         assert result.change_type == ChangeType.MODIFIED
@@ -83,7 +83,7 @@ class TestCompareContent:
         old_text = "one two three"
         new_text = "one two three four"
 
-        _content_cache[url] = {"hash": _content_hash(old_text), "word_count": 3, "text": old_text}
+        _content_cache[url] = {"hash": content_hash(old_text), "word_count": 3, "text": old_text}
 
         result = compare_content(url, new_text)
         assert result.previous_word_count == 3
@@ -105,7 +105,7 @@ class TestStoreContent:
             await store_content(url, text)
 
         assert url in _content_cache
-        assert _content_cache[url]["hash"] == _content_hash(text)
+        assert _content_cache[url]["hash"] == content_hash(text)
 
     async def test_lru_eviction_at_max(self):
         for i in range(_MAX_CONTENT_CACHE + 5):
@@ -157,9 +157,9 @@ async def test_snapshot_from_another_worker_wins_over_this_process():
     import orjson
 
     url = "https://example.com/shared"
-    _content_cache[url] = {"hash": _content_hash("stale"), "word_count": 1, "text": "stale"}
+    _content_cache[url] = {"hash": content_hash("stale"), "word_count": 1, "text": "stale"}
     redis = AsyncMock()
-    redis.get.return_value = orjson.dumps({"hash": _content_hash("fresh"), "word_count": 1, "text": "fresh"})
+    redis.get.return_value = orjson.dumps({"hash": content_hash("fresh"), "word_count": 1, "text": "fresh"})
     with _redis(return_value=redis):
         await load_content(url)
     assert compare_content(url, "fresh").change_type == ChangeType.UNCHANGED

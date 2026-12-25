@@ -2,12 +2,12 @@ import structlog
 from fastapi import APIRouter
 
 from pawgrab.ai.extractor import enrich_scrape
+from pawgrab.api.errors import fetch_errors
 from pawgrab.dependencies import try_browser_pool, try_proxy_pool
 from pawgrab.engine.scrape_service import scrape_url
 from pawgrab.exceptions import ErrorCode, PawgrabError
 from pawgrab.models.common import ErrorResponse
 from pawgrab.models.scrape import ScrapeRequest, ScrapeResponse
-from pawgrab.utils.url_safety import SSRFError
 
 logger = structlog.get_logger()
 router = APIRouter(tags=["Scrape"])
@@ -39,6 +39,7 @@ async def _enrich(response: ScrapeResponse, req: ScrapeRequest) -> None:
     response_model=ScrapeResponse,
     responses={
         403: {"model": ErrorResponse, "description": "Blocked by robots.txt"},
+        404: {"model": ErrorResponse, "description": "Unknown browser profile"},
         429: {"model": ErrorResponse, "description": "Rate limit exceeded"},
         502: {"model": ErrorResponse, "description": "Failed to fetch URL"},
         503: {"model": ErrorResponse, "description": "Browser pool unavailable"},
@@ -51,19 +52,17 @@ async def scrape(req: ScrapeRequest):
     pool = await try_browser_pool()
     proxy_pool = await try_proxy_pool()
 
-    if (req.screenshot or req.pdf or req.actions) and pool is None:
+    if (req.screenshot or req.pdf or req.actions or req.requested()) and pool is None:
         raise PawgrabError(
             status_code=503,
             code=ErrorCode.BROWSER_UNAVAILABLE,
-            message="Browser pool unavailable: screenshot, PDF, and actions require a running browser",
+            message="Browser pool unavailable: screenshot, PDF, actions and rendering options require a running browser",
         )
 
-    try:
+    with fetch_errors("scrape_failed", req.timeout, url=url):
         response = await scrape_url(
             url,
-            **req.model_dump(exclude={"url", "formats", "actions", "summary", "question", "highlights"}),
-            formats=req.formats,
-            actions=req.actions,
+            **req.scrape_arguments(),
             browser_pool=pool,
             proxy_pool=proxy_pool,
         )
@@ -72,12 +71,3 @@ async def scrape(req: ScrapeRequest):
         if req.summary or req.question or req.highlights:
             await _enrich(response, req)
         return response
-    except SSRFError:
-        raise PawgrabError.private_url() from None
-    except PermissionError:
-        raise PawgrabError.robots_blocked() from None
-    except TimeoutError:
-        raise PawgrabError.timeout(req.timeout) from None
-    except Exception as exc:
-        logger.error("scrape_failed", url=url, error=str(exc))
-        raise PawgrabError.fetch_failed(exc) from exc

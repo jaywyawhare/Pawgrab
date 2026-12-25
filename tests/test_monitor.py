@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pawgrab.engine.diff import _content_cache, _content_hash, compare_content, store_content
+from pawgrab.engine.diff import _content_cache, compare_content, content_hash, store_content
 from pawgrab.models.monitor import ChangeType, ContentDiff
 from pawgrab.models.scrape import ScrapeRequest
 from pawgrab.utils.text import word_count as _word_count
@@ -28,7 +28,7 @@ def test_unchanged_content():
     text = "Hello World"
 
     _content_cache[url] = {
-        "hash": _content_hash(text),
+        "hash": content_hash(text),
         "word_count": _word_count(text),
         "text": text,
     }
@@ -43,7 +43,7 @@ def test_modified_content():
     new_text = "Hello New World"
 
     _content_cache[url] = {
-        "hash": _content_hash(old_text),
+        "hash": content_hash(old_text),
         "word_count": _word_count(old_text),
         "text": old_text,
     }

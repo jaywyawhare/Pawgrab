@@ -31,18 +31,13 @@ router = APIRouter(tags=["Reader"])
 _Response = TypeVar("_Response", TranscriptResponse, FeedResponse, RedditResponse, GithubResponse)
 
 
-def _ssrf_guard(exc: Exception) -> None:
-    """Raise a 400 if the error is an SSRF block."""
-    if isinstance(exc, SSRFError):
-        raise PawgrabError.private_url() from None
-
-
 async def _read(kind: str, url: str, response_model: type[_Response], data: Awaitable[dict]) -> _Response:
     """Await a platform reader, reporting a failure as success=False."""
     try:
         return response_model(success=True, **await data)
+    except SSRFError:
+        raise PawgrabError.private_url() from None
     except Exception as exc:
-        _ssrf_guard(exc)
         logger.info(f"{kind}_failed", url=url, error=str(exc))
         return response_model(success=False, error=str(exc))
 
@@ -76,27 +71,26 @@ async def read(req: ReadRequest):
     """Detect the URL's platform and use its reader: YouTube, Reddit, GitHub, feed, or a plain scrape."""
     kind = detect_platform(req.url)
     if kind == "youtube":
-        sub = await transcript(TranscriptRequest(url=req.url, languages=req.languages))
-        return ReadResponse(success=sub.success, kind=kind, url=req.url, transcript=sub, error=sub.error)
-    if kind == "reddit":
-        sub = await reddit(RedditRequest(url=req.url, limit=min(req.limit, 100)))
-        return ReadResponse(success=sub.success, kind=kind, url=req.url, reddit=sub, error=sub.error)
-    if kind == "github":
-        sub = await github(GithubRequest(url=req.url))
-        return ReadResponse(success=sub.success, kind=kind, url=req.url, github=sub, error=sub.error)
-    if kind == "feed":
-        sub = await feed(FeedRequest(url=req.url, limit=req.limit))
-        return ReadResponse(success=sub.success, kind=kind, url=req.url, feed=sub, error=sub.error)
-
-    try:
-        scraped = await scrape_url(
-            req.url,
-            formats=req.formats,
-            browser_pool=await try_browser_pool(),
-            proxy_pool=await try_proxy_pool(),
-        )
-        return ReadResponse(success=True, kind=kind, url=req.url, scrape=scraped)
-    except Exception as exc:
-        _ssrf_guard(exc)
-        logger.info("read_scrape_failed", url=req.url, error=str(exc))
-        return ReadResponse(success=False, kind=kind, url=req.url, error=str(exc))
+        found = {"transcript": await transcript(TranscriptRequest(url=req.url, languages=req.languages))}
+    elif kind == "reddit":
+        found = {"reddit": await reddit(RedditRequest(url=req.url, limit=min(req.limit, 100)))}
+    elif kind == "github":
+        found = {"github": await github(GithubRequest(url=req.url))}
+    elif kind == "feed":
+        found = {"feed": await feed(FeedRequest(url=req.url, limit=req.limit))}
+    else:
+        try:
+            scraped = await scrape_url(
+                req.url,
+                formats=req.formats,
+                browser_pool=await try_browser_pool(),
+                proxy_pool=await try_proxy_pool(),
+            )
+            return ReadResponse(success=True, kind=kind, url=req.url, scrape=scraped)
+        except SSRFError:
+            raise PawgrabError.private_url() from None
+        except Exception as exc:
+            logger.info("read_scrape_failed", url=req.url, error=str(exc))
+            return ReadResponse(success=False, kind=kind, url=req.url, error=str(exc))
+    (result,) = found.values()
+    return ReadResponse(success=result.success, kind=kind, url=req.url, error=result.error, **found)

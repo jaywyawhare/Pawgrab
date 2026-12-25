@@ -3,8 +3,7 @@ from __future__ import annotations
 import html
 import re
 
-import orjson
-
+from pawgrab.engine.product_state import decode_at
 from pawgrab.engine.reader_http import reader_get
 from pawgrab.utils.xmlsafe import safe_fromstring
 
@@ -25,33 +24,10 @@ def extract_video_id(url: str) -> str | None:
     return None
 
 
-def _extract_json_object(text: str, marker: str) -> str | None:
-    """The brace-balanced JSON object that follows *marker* in *text*."""
-    start = text.find(marker)
-    if start == -1:
-        return None
-    start = text.find("{", start)
-    if start == -1:
-        return None
-    depth, in_str, esc = 0, False, False
-    for i in range(start, len(text)):
-        ch = text[i]
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-        elif ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start : i + 1]
-    return None
+def _json_after(text: str, marker: str) -> dict | None:
+    """The first JSON object that follows *marker* in *text*."""
+    rest = text.partition(marker)[2]
+    return decode_at(rest, rest.find("{")) if "{" in rest else None
 
 
 def _pick_track(tracks: list[dict], languages: list[str] | None) -> dict | None:
@@ -94,10 +70,9 @@ async def fetch_transcript(url: str, *, languages: list[str] | None = None) -> d
     resp = await reader_get(f"https://www.youtube.com/watch?v={video_id}", cookies=_CONSENT_COOKIE)
     if resp.status_code != 200:
         raise ValueError(f"YouTube returned HTTP {resp.status_code}")
-    player_raw = _extract_json_object(resp.text, "ytInitialPlayerResponse")
-    if not player_raw:
+    player = _json_after(resp.text, "ytInitialPlayerResponse")
+    if player is None:
         raise ValueError("could not read YouTube player response (video unavailable or blocked)")
-    player = orjson.loads(player_raw)
     tracks = player.get("captions", {}).get("playerCaptionsTracklistRenderer", {}).get("captionTracks", [])
     track = _pick_track(tracks, languages)
     if not track or not track.get("baseUrl"):
@@ -105,7 +80,7 @@ async def fetch_transcript(url: str, *, languages: list[str] | None = None) -> d
     cap_resp = await reader_get(track["baseUrl"])
     if cap_resp.status_code != 200:
         raise ValueError(f"caption track returned HTTP {cap_resp.status_code}")
-    segments = _parse_timedtext(cap_resp.text)
+    segments = _parse_timedtext(cap_resp.text) if cap_resp.text.strip() else []
     if not segments:
         raise ValueError("caption track was empty")
     return {

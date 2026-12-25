@@ -3,13 +3,13 @@ from unittest.mock import AsyncMock, patch
 
 import pawgrab.ai.extractor as mod
 from pawgrab.ai.extractor import enrich_scrape
-from pawgrab.api.search import _filter_domains, _host_matches_domain
 from pawgrab.config import settings
 from pawgrab.engine import fetcher
 from pawgrab.engine import scrape_service as ss
 from pawgrab.engine.antibot import ChallengeDetection
 from pawgrab.engine.cleaner import extract_content
 from pawgrab.engine.fetcher import FetchResult
+from pawgrab.engine.fusion import domain_allowed
 from pawgrab.models.common import OutputFormat
 from pawgrab.models.scrape import ScrapeResponse
 
@@ -46,23 +46,12 @@ async def test_parse_garbage_returns_error_payload(client):
     assert data["success"] in (True, False)
 
 
-def test_host_matches_domain():
-    assert _host_matches_domain("docs.example.com", "example.com")
-    assert _host_matches_domain("example.com", "example.com")
-    assert _host_matches_domain("www.Example.com", "example.com")
-    assert not _host_matches_domain("notexample.com", "example.com")
-    assert not _host_matches_domain("other.com", "example.com")
-
-
-def test_filter_domains_include_exclude():
-    items = [{"link": f"https://{h}/x"} for h in ("a.example.com", "b.com", "c.example.org")]
-    kept = _filter_domains(items, include=["example.com"], exclude=None)
-    assert [i["link"] for i in kept] == ["https://a.example.com/x"]
-
-    kept = _filter_domains(items, include=None, exclude=["b.com"])
-    assert len(kept) == 2
-
-    assert _filter_domains(items, None, None) is items
+def test_domain_lists_cover_subdomains():
+    assert domain_allowed("https://docs.example.com/a", ["example.com"], None)
+    assert domain_allowed("https://www.Example.com", ["example.com"], None)
+    assert not domain_allowed("https://notexample.com", ["example.com"], None)
+    assert not domain_allowed("https://b.com/x", None, ["www.b.com"])
+    assert domain_allowed("https://a.com", None, None)
 
 
 async def test_search_domain_scoping_applied(client):

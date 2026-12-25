@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -8,7 +9,7 @@ from pawgrab.engine.feed import _parse_atom, _parse_rss, fetch_feed
 from pawgrab.engine.github import parse_repo
 from pawgrab.engine.platform import detect_platform
 from pawgrab.engine.reddit import _comments, _json_url, is_reddit
-from pawgrab.engine.transcript import _extract_json_object, _parse_timedtext, _pick_track, extract_video_id
+from pawgrab.engine.transcript import _json_after, _parse_timedtext, _pick_track, extract_video_id, fetch_transcript
 from pawgrab.utils.url_safety import SSRFError
 from pawgrab.utils.xmlsafe import safe_fromstring
 
@@ -142,10 +143,10 @@ def test_extract_video_id():
     assert extract_video_id("https://example.com/x") is None
 
 
-def test_extract_json_object_balances_braces():
+def test_json_after_ends_at_the_matching_brace():
     text = 'var ytInitialPlayerResponse = {"a":{"b":"}"},"c":1}; more junk'
-    assert _extract_json_object(text, "ytInitialPlayerResponse") == '{"a":{"b":"}"},"c":1}'
-    assert _extract_json_object("nothing here", "ytInitialPlayerResponse") is None
+    assert _json_after(text, "ytInitialPlayerResponse") == {"a": {"b": "}"}, "c": 1}
+    assert _json_after("nothing here", "ytInitialPlayerResponse") is None
 
 
 def test_pick_track_prefers_manual_then_language():
@@ -373,3 +374,11 @@ def test_reddit_url_for_short_links_and_listings():
     assert _json_url("https://redd.it/abc123") == "https://www.reddit.com/comments/abc123.json"
     assert _json_url("https://www.reddit.com/r/python/?t=day", limit=80) == "https://www.reddit.com/r/python.json?t=day&limit=80"
     assert _json_url("https://www.reddit.com/r/python/comments/abc/t/", limit=80) == "https://www.reddit.com/r/python/comments/abc/t.json"
+
+
+async def test_an_empty_caption_track_is_reported():
+    player = '{"captions": {"playerCaptionsTracklistRenderer": {"captionTracks": [{"baseUrl": "https://www.youtube.com/api/timedtext", "languageCode": "en"}]}}}'
+    replies = [SimpleNamespace(status_code=200, text=f"var ytInitialPlayerResponse = {player};"), SimpleNamespace(status_code=200, text="")]
+    with patch("pawgrab.engine.transcript.reader_get", new_callable=AsyncMock, side_effect=replies):
+        with pytest.raises(ValueError, match="caption track was empty"):
+            await fetch_transcript("https://youtu.be/abc123DEF_X")

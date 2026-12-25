@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from pawgrab.engine.fetcher import FetchResult
-from pawgrab.engine.scrape_service import _await_within, scrape_url
+from pawgrab.engine.fetcher import FetchResult, await_within
+from pawgrab.engine.scrape_service import build_response, scrape_url
 from pawgrab.models.common import OutputFormat
 
 
@@ -60,7 +60,7 @@ async def test_await_within_returns_fallback_without_waiting_for_slow_cancel():
             raise
 
     t0 = time.monotonic()
-    assert await _await_within(asyncio.ensure_future(stubborn()), 0.2, keep_fallback=True) is None
+    assert await await_within(asyncio.ensure_future(stubborn()), 0.2, keep_fallback=True) is None
     assert time.monotonic() - t0 < 1
 
 
@@ -147,3 +147,20 @@ async def test_only_anonymous_cookies_allow_indexing(_no_guard, anonymous):
     with patch("pawgrab.engine.scrape_service.fetch_page", fetch), patch("pawgrab.engine.index.upsert", AsyncMock()) as upsert:
         await scrape_url("https://a.com/", cookies={"sid": "1"}, anonymous_cookies=anonymous)
     assert upsert.await_count == anonymous
+
+
+@pytest.mark.parametrize(
+    "options,kept,dropped",
+    [
+        ({"css_selector": "#a"}, ["Alpha"], ["Beta", "Menu"]),
+        ({"excluded_selector": "#b"}, ["Alpha", "Menu"], ["Beta"]),
+        ({"excluded_tags": ["nav"]}, ["Alpha", "Beta"], ["Menu"]),
+        ({}, ["Alpha", "Beta", "Menu"], []),
+    ],
+)
+def test_selectors_apply_to_whole_page_output(options, kept, dropped):
+    page = FetchResult("<html><body><nav>Menu</nav><div id='a'>Alpha</div><div id='b'>Beta</div></body></html>", 200, "https://example.com")
+    out = build_response(page, formats=[OutputFormat.MARKDOWN, OutputFormat.HTML], include_metadata=False, only_main_content=False, **options)
+    for text in (out.markdown, out.html):
+        assert all(word in text for word in kept)
+        assert not any(word in text for word in dropped)

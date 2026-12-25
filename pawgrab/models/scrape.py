@@ -2,8 +2,13 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, HttpUrl, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from .common import CssSelector, OutputFormat
+from .document import DocumentInfo, DocumentOptions
+from .page_outputs import ScrapeOutputOptions, ScrapeOutputs
+from .profile import ProfileName
+from .render import RenderOptions, check_render_options
 
 
 class ActionType(StrEnum):
@@ -62,7 +67,7 @@ class PageAction(BaseModel):
         return self
 
 
-class ScrapeRequest(BaseModel):
+class ScrapeRequest(ScrapeOutputOptions, RenderOptions):
     url: HttpUrl
     formats: list[OutputFormat] = Field(default=[OutputFormat.MARKDOWN], description="Output formats to return")
     wait_for_js: bool | None = Field(default=None, description="Force JS rendering. None = auto-detect based on page content")
@@ -103,6 +108,26 @@ class ScrapeRequest(BaseModel):
     highlights: bool = Field(default=False, description="Extract verbatim key excerpts from the page (requires LLM provider)")
     cache_ttl: int | None = Field(default=None, ge=0, le=86400, description="Cache TTL in seconds. 0 = skip cache, None = use server default")
     session_id: str | None = Field(default=None, description="Session ID for persistent cookies/state across requests")
+    document: DocumentOptions | None = Field(default=None, description="How to read the URL when it returns a file such as a PDF, Office document or image")
+    profile: ProfileName | None = Field(default=None, description="Saved browser profile whose cookies and local storage to use; the page is rendered unless wait_for_js is false")
+
+    _check_render = model_validator(mode="after")(check_render_options)
+
+    @model_validator(mode="after")
+    def _check_profile(self):
+        if self.profile and self.session_id:
+            raise ValueError("use either 'profile' or 'session_id', not both")
+        return self
+
+    def scrape_arguments(self) -> dict[str, Any]:
+        """Arguments of scrape_url for this request, without the LLM fields added afterwards."""
+        arguments = self.model_dump(exclude={"url", "summary", "question", "highlights", *ScrapeOutputOptions.model_fields, *RenderOptions.model_fields})
+        render = self.requested()
+        return arguments | {"actions": self.actions, "outputs": self.output_options(), "render": RenderOptions(**render) if render else None}
+
+
+class ScrapeOptions(ScrapeRequest):
+    url: SkipJsonSchema[None] = Field(default=None, exclude=True)
 
 
 class PageMetadata(BaseModel):
@@ -119,7 +144,7 @@ class PageMetadata(BaseModel):
     content_source: str | None = Field(default=None, description="Set when content came from somewhere other than the page itself, e.g. 'crossref' for a blocked DOI page")
 
 
-class ScrapeResponse(BaseModel):
+class ScrapeResponse(ScrapeOutputs):
     success: bool
     url: str
     error: str | None = Field(default=None, description="Error message when success=False")
@@ -136,6 +161,7 @@ class ScrapeResponse(BaseModel):
     diff: Any | None = None
     screenshot_diff: dict | None = Field(default=None, description="Screenshot comparison with previous capture when monitor=True")
     network_requests: list[dict[str, Any]] | None = None
+    network_responses: list[dict[str, Any]] | None = Field(default=None, description="Responses matching network_urls, in arrival order, with decoded bodies")
     console_logs: list[dict[str, Any]] | None = None
     mhtml_base64: str | None = None
     media: dict[str, Any] | None = None
@@ -145,3 +171,4 @@ class ScrapeResponse(BaseModel):
     answer: str | None = Field(default=None, description="Grounded answer to `question`")
     highlights: list[str] | None = Field(default=None, description="Verbatim key excerpts when highlights=true")
     cache_hit: bool = Field(default=False, description="Whether this response was served from cache")
+    document: DocumentInfo | None = Field(default=None, description="Details of the file when the URL returned a document")

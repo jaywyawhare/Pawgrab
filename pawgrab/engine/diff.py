@@ -13,6 +13,7 @@ import structlog
 
 from pawgrab.config import settings
 from pawgrab.models.monitor import ChangeType, ContentDiff
+from pawgrab.queue import manager
 from pawgrab.utils.text import word_count
 
 logger = structlog.get_logger()
@@ -21,7 +22,7 @@ _MAX_TEXT_CHARS = 512 * 1024
 _content_cache: OrderedDict[str, dict] = OrderedDict()
 
 
-def _content_hash(text: str) -> str:
+def content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
 
@@ -39,7 +40,7 @@ def _clip(text: str) -> str:
 
 def compare_content(url: str, current_text: str) -> ContentDiff:
     """Compare *current_text* with the snapshot this process remembers for *url*."""
-    current = {"current_hash": _content_hash(current_text), "current_word_count": word_count(current_text)}
+    current = {"current_hash": content_hash(current_text), "current_word_count": word_count(current_text)}
     prev = _content_cache.get(url)
     if prev is None:
         return ContentDiff(change_type=ChangeType.ADDED, **current)
@@ -71,12 +72,10 @@ def _expiry(ttl: int | None) -> int | None:
 
 async def store_content(url: str, text: str, *, ttl: int | None = None) -> None:
     """Remember a snapshot for later comparison, in memory and in Redis."""
-    snapshot = {"hash": _content_hash(text), "word_count": word_count(text), "text": _clip(text)}
+    snapshot = {"hash": content_hash(text), "word_count": word_count(text), "text": _clip(text)}
     _remember(url, snapshot)
     try:
-        from pawgrab.queue.manager import get_redis
-
-        redis = await get_redis()
+        redis = await manager.get_redis()
         await redis.set(_redis_key("monitor", url), orjson.dumps(snapshot).decode(), ex=_expiry(ttl))
     except Exception as exc:
         logger.debug("monitor_redis_store_failed", url=url, error=str(exc))
@@ -85,9 +84,7 @@ async def store_content(url: str, text: str, *, ttl: int | None = None) -> None:
 async def load_content(url: str) -> dict | None:
     """Load the last stored snapshot into memory, preferring the one in Redis."""
     try:
-        from pawgrab.queue.manager import get_redis
-
-        redis = await get_redis()
+        redis = await manager.get_redis()
         if raw := await redis.get(_redis_key("monitor", url)):
             _remember(url, orjson.loads(raw))
     except Exception as exc:
@@ -99,9 +96,7 @@ async def compare_screenshots(url: str, current_screenshot: bytes, *, ttl: int |
     """Store a screenshot and compare it with the previous one. None when Redis is unavailable."""
     key = _redis_key("screenshot", url)
     try:
-        from pawgrab.queue.manager import get_redis
-
-        redis = await get_redis()
+        redis = await manager.get_redis()
         previous_b64 = await redis.get(key)
         await redis.set(key, base64.b64encode(current_screenshot).decode(), ex=_expiry(ttl))
     except Exception as exc:
