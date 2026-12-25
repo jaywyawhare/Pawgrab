@@ -1,14 +1,15 @@
 import asyncio
-from urllib.parse import urlparse
 
 import structlog
 from fastapi import APIRouter
 
 from pawgrab.dependencies import try_browser_pool, try_proxy_pool
 from pawgrab.engine import index as content_index
+from pawgrab.engine.highlights import best_passages
 from pawgrab.engine.metrics import metrics
 from pawgrab.engine.scrape_service import scrape_url
 from pawgrab.engine.search_provider import search as run_search
+from pawgrab.engine.verticals import SearchScope, multi_web_search, vertical_search
 from pawgrab.exceptions import ErrorCode, PawgrabError
 from pawgrab.models.common import ErrorResponse, OutputFormat
 from pawgrab.models.scrape import PageMetadata, ScrapeResponse
@@ -19,24 +20,41 @@ router = APIRouter(tags=["Search"])
 _SEARCH_CONCURRENCY = 5
 
 
-def _host_matches_domain(host: str, domain: str) -> bool:
-    host = (host or "").lower().removeprefix("www.")
-    domain = domain.lower().removeprefix("www.")
-    return host == domain or host.endswith(f".{domain}")
+def _scope(req: SearchRequest) -> SearchScope:
+    return SearchScope(
+        num_results=req.num_results,
+        page=req.page,
+        region=req.region,
+        time_range=req.time_range,
+        safesearch=req.safesearch,
+        category=req.category,
+        from_date=req.from_date and req.from_date.isoformat(),
+        to_date=req.to_date and req.to_date.isoformat(),
+        sort=req.sort,
+        include=req.include_domains,
+        exclude=req.exclude_domains,
+        kinds=req.developer_types,
+        web=run_search,
+    )
 
 
-def _filter_domains(items: list[dict], include: list[str] | None, exclude: list[str] | None) -> list[dict]:
-    if not include and not exclude:
-        return items
-    kept = []
-    for item in items:
-        host = urlparse(item.get("link", "")).hostname or ""
-        if exclude and any(_host_matches_domain(host, d) for d in exclude):
-            continue
-        if include and not any(_host_matches_domain(host, d) for d in include):
-            continue
-        kept.append(item)
-    return kept
+async def _run(req: SearchRequest) -> dict:
+    """The search results of every query on the requested vertical."""
+    queries = list(dict.fromkeys([req.query, *req.queries]))
+    scope = _scope(req)
+    if req.vertical != "web":
+        return await vertical_search(req.vertical, queries, scope)
+    return await (multi_web_search(queries, scope) if len(queries) > 1 else scope.web_search(req.query))
+
+
+def _add_highlights(req: SearchRequest, items: list[dict], pages: list[ScrapeResponse | None]) -> None:
+    """Put the best passages of each page on its search result."""
+    query = " ".join([req.query, *req.queries])
+    for item, page in zip(items, pages, strict=True):
+        text = (page.text or page.markdown or "") if page and page.success else ""
+        item["highlights"] = [passage for passage, _ in best_passages(query, text, req.highlight_chars)]
+        if page and OutputFormat.TEXT not in req.formats:
+            page.text = None
 
 
 @router.post(
@@ -48,20 +66,12 @@ def _filter_domains(items: list[dict], include: list[str] | None, exclude: list[
     },
 )
 async def search(req: SearchRequest):
-    """Search the web with the configured provider and scrape each result page in parallel.
+    """Search the web, news, papers, developer sources or government sites and scrape each result page in parallel.
 
-    Set scrape=false to get only the search results.
+    Set scrape=false to get only the search results, and highlights=true for the passages that match the query best.
     """
     try:
-        serp = await run_search(
-            req.query,
-            num_results=req.num_results,
-            page=req.page,
-            time_range=req.time_range,
-            safesearch=req.safesearch,
-            region=req.region,
-            category=req.category,
-        )
+        serp = await _run(req)
     except Exception as exc:
         logger.error("search_failed", query=req.query, error=str(exc))
         raise PawgrabError(
@@ -70,7 +80,7 @@ async def search(req: SearchRequest):
             message=f"Search provider error: {type(exc).__name__}",
         ) from exc
     metrics.search_total.inc()
-    serp_items = _filter_domains(serp["results"], req.include_domains, req.exclude_domains)
+    serp_items = serp["results"]
     urls = [r["link"] for r in serp_items]
 
     serp_fields = {
@@ -85,10 +95,11 @@ async def search(req: SearchRequest):
         "page": serp["page"],
     }
 
-    if not req.scrape or not urls:
+    if not (req.scrape or req.highlights) or not urls:
         return SearchResponse(success=True, query=req.query, results=[], total=0, **serp_fields)
     pool, proxy_pool = await try_browser_pool(), await try_proxy_pool()
     use_index = req.prefer_index and req.formats == [OutputFormat.MARKDOWN]
+    formats = list(dict.fromkeys([*req.formats, OutputFormat.TEXT])) if req.highlights else req.formats
     sem = asyncio.Semaphore(_SEARCH_CONCURRENCY)
 
     async def _scrape_one(url: str) -> ScrapeResponse | None:
@@ -111,7 +122,7 @@ async def search(req: SearchRequest):
             try:
                 return await scrape_url(
                     url,
-                    formats=req.formats,
+                    formats=formats,
                     include_metadata=req.include_metadata,
                     browser_pool=pool,
                     proxy_pool=proxy_pool,
@@ -121,9 +132,13 @@ async def search(req: SearchRequest):
                 return None
 
     outcomes = await asyncio.gather(*[_scrape_one(u) for u in urls])
+    if req.highlights:
+        await asyncio.to_thread(_add_highlights, req, serp_items, outcomes)
+    if not req.scrape:
+        outcomes, urls = [], []
     results = [response for response in outcomes if response is not None]
     return SearchResponse(
-        success=len(results) > 0,
+        success=len(results) > 0 or not req.scrape,
         query=req.query,
         results=results,
         total=len(results),

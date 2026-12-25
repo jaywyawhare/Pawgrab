@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup, Tag
 from curl_cffi.requests import AsyncSession
 
 from pawgrab.config import settings
+from pawgrab.engine import access
 from pawgrab.engine.antibot import random_impersonate, stealth_headers
 
 logger = structlog.get_logger()
@@ -88,18 +89,18 @@ class SearchResult:
     score: float = 0.0
 
 
-async def _get_soup(url: str, params: dict) -> BeautifulSoup | None:
-    """Fetch and parse a results page with browser TLS impersonation, or None on failure."""
+async def _get_soup(url: str, params: dict) -> BeautifulSoup:
+    """Fetch and parse a results page with browser TLS impersonation, or an empty page on failure."""
     try:
         async with AsyncSession(impersonate=random_impersonate(), timeout=_SEARCH_TIMEOUT) as session:
             resp = await session.get(url, params=params, headers=stealth_headers(), timeout=_SEARCH_TIMEOUT, allow_redirects=True)
         if resp.status_code != 200:
             logger.warning("search_bad_status", url=url, status=resp.status_code)
-            return None
+            return BeautifulSoup("", "html.parser")
         return BeautifulSoup(resp.text, "html.parser")
     except Exception as exc:
         logger.warning("search_fetch_failed", url=url, error=str(exc))
-        return None
+        return BeautifulSoup("", "html.parser")
 
 
 def _region_to_market(region: str) -> str:
@@ -174,8 +175,6 @@ async def _engine_duckduckgo(query: str, num_results: int, params: SearchParams)
     if params.page > 1:
         q["s"] = (params.page - 1) * _RESULTS_PER_PAGE * 3
     soup = await _get_soup("https://html.duckduckgo.com/html/", q)
-    if soup is None:
-        return EngineResult()
     results = _organic(soup, "div.result, div.web-result", ("a.result__a",), ".result__snippet", real_url=_ddg_real_url, limit=num_results * 2)
     return EngineResult(results=results)
 
@@ -223,9 +222,7 @@ async def _engine_bing(query: str, num_results: int, params: SearchParams) -> En
     elif params.time_range == "year":
         today = int(time.time() // 86_400)
         q["filters"] = f'ex1:"ez5_{today - 365}_{today}"'
-    soup = await _get_soup(_BING_ENDPOINT.get(params.category, _BING_ENDPOINT["general"]), q)
-    if soup is None:
-        return EngineResult()
+    soup = await _get_soup(_BING_ENDPOINT[params.category], q)
     if params.category == "images":
         return EngineResult(results=_parse_bing_images(soup, num_results))
     if params.category == "videos":
@@ -278,8 +275,6 @@ async def _engine_brave(query: str, num_results: int, params: SearchParams) -> E
     if params.safesearch:
         q["safesearch"] = "strict" if params.safesearch == 2 else "moderate"
     soup = await _get_soup("https://search.brave.com/search", q)
-    if soup is None:
-        return EngineResult()
     out: list[dict] = []
     for snip in soup.select("#results .snippet, #results [data-type='web']"):
         a = snip.select_one("a[href^='http']")
@@ -301,8 +296,6 @@ async def _engine_mojeek(query: str, num_results: int, params: SearchParams) -> 
     if params.safesearch:
         q["safe"] = "1"
     soup = await _get_soup("https://www.mojeek.com/search", q)
-    if soup is None:
-        return EngineResult()
     return EngineResult(results=_organic(soup, "ul.results-standard li, .results li", ("h2 a, a.title",), "p.s, .s"))
 
 
@@ -319,8 +312,6 @@ async def _engine_yahoo(query: str, num_results: int, params: SearchParams) -> E
     if params.page > 1:
         q["b"] = (params.page - 1) * _RESULTS_PER_PAGE + 1
     soup = await _get_soup("https://search.yahoo.com/search", q)
-    if soup is None:
-        return EngineResult()
     return EngineResult(results=_organic(soup, "div.algo, li div.algo-sr, #web li", ("h3 a, a.d-ib",), ".compText, p", real_url=_yahoo_real_url))
 
 
@@ -329,8 +320,6 @@ async def _engine_startpage(query: str, num_results: int, params: SearchParams) 
     if params.page > 1:
         q["page"] = params.page
     soup = await _get_soup("https://www.startpage.com/sp/search", q)
-    if soup is None:
-        return EngineResult()
     links = ("a.w-gl__result-title, a.result-link, a[href^='http']",)
     return EngineResult(results=_organic(soup, ".w-gl__result, .result", links, ".w-gl__description, .description"))
 
@@ -449,16 +438,13 @@ def _merge(engine_results: dict[str, list[dict]]) -> list[SearchResult]:
 
 def _select_engines(provider: str, category: str) -> list[str]:
     if provider == "auto" or (provider == "google" and not settings.google_search_api_key):
-        candidates = _META_ENGINES.get(category, _META_ENGINES["general"])
+        candidates = _META_ENGINES[category]
     elif provider in _ENGINE_CATEGORIES:
         candidates = (provider,)
     else:
         candidates = ("duckduckgo",)
 
-    selected = [e for e in candidates if category in _ENGINE_CATEGORIES.get(e, set())]
-    if not selected:
-        selected = ["bing"] if category in _ENGINE_CATEGORIES["bing"] else ["duckduckgo"]
-    return selected
+    return [e for e in candidates if category in _ENGINE_CATEGORIES[e]] or ["bing"]
 
 
 def _fallback_engines(tried: list[str], category: str) -> list[str]:
@@ -550,7 +536,8 @@ async def search(
             _collect(name, *await _run_engine(name, query, num_results, params, remaining))
         if engine_results:
             logger.warning("search_fell_back", tried=unresponsive, served_by=list(engine_results))
-    merged = _merge(engine_results)[:num_results]
+    merged = [r for r in _merge(engine_results) if access.allows(r.url)][:num_results]
+    infoboxes = [box for box in infoboxes if access.allows(box["url"])]
     results = [
         {
             "position": i + 1,
@@ -578,13 +565,3 @@ async def search(
         "timings": timings,
         "number_of_results": len(results),
     }
-
-
-async def search_structured(query: str, num_results: int = 5, **params) -> list[dict]:
-    """Like search, but only the ranked results."""
-    return (await search(query, num_results, **params))["results"]
-
-
-async def search_web(query: str, num_results: int = 5, **params) -> list[str]:
-    """Like search, but only the result URLs."""
-    return [r["link"] for r in await search_structured(query, num_results, **params)]

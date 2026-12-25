@@ -2,7 +2,7 @@ import asyncio
 import base64
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from pawgrab.config import Settings
 from pawgrab.engine.search_provider import (
@@ -24,26 +24,9 @@ from pawgrab.engine.search_provider import (
     _select_engines,
     _yahoo_real_url,
     search,
-    search_structured,
-    search_web,
     settings,
 )
-
-
-def _session_returning(html: str):
-    session = MagicMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=False)
-    session.get = AsyncMock(return_value=MagicMock(status_code=200, text=html))
-    return session
-
-
-def _json_session(payload):
-    session = MagicMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock(return_value=False)
-    session.get = AsyncMock(return_value=MagicMock(status_code=200, json=lambda: payload))
-    return session
+from tests.conftest import http_session
 
 
 def test_ddg_real_url_decodes_redirect():
@@ -100,7 +83,7 @@ def test_search_params_normalized_clamps():
 
 
 async def test_ddg_applies_page_time_and_safesearch_params():
-    session = _session_returning("<html></html>")
+    session = http_session(text="<html></html>")
     with patch("pawgrab.engine.search_provider.AsyncSession", return_value=session):
         await _engine_duckduckgo("q", 5, SearchParams(page=2, time_range="week", safesearch=2, region="uk-en"))
     sent = session.get.await_args.kwargs["params"]
@@ -108,7 +91,7 @@ async def test_ddg_applies_page_time_and_safesearch_params():
 
 
 async def test_bing_applies_pagination_and_market():
-    session = _session_returning("<html></html>")
+    session = http_session(text="<html></html>")
     with patch("pawgrab.engine.search_provider.AsyncSession", return_value=session):
         await _engine_bing("q", 5, SearchParams(page=3, safesearch=1, region="us-en"))
     sent = session.get.await_args.kwargs["params"]
@@ -122,7 +105,7 @@ async def test_engine_duckduckgo_scrapes():
       <a class="result__snippet">first snippet</a>
     </div>
     """
-    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=_session_returning(html)):
+    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=http_session(text=html)):
         out = await _engine_duckduckgo("test", 5, SearchParams())
     assert out.results[0]["url"] == "https://one.example/"
     assert out.results[0]["content"] == "first snippet"
@@ -134,7 +117,7 @@ async def test_engine_bing_general_with_suggestions_and_corrections():
     <div id="b_rs"><a href="/s?q=more">more</a></div>
     <div id="sp_requery"><a href="/s?q=fixed">did you mean fixed</a></div>
     """
-    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=_session_returning(html)):
+    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=http_session(text=html)):
         out = await _engine_bing("test", 5, SearchParams())
     assert out.results[0]["url"] == "https://first.example/"
     assert "more" in out.suggestions
@@ -143,7 +126,7 @@ async def test_engine_bing_general_with_suggestions_and_corrections():
 
 async def test_engine_bing_news_category():
     html = '<div class="newsitem"><a class="title" href="https://news.example/a">Headline</a><div class="snippet">blurb</div></div>'
-    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=_session_returning(html)):
+    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=http_session(text=html)):
         out = await _engine_bing("test", 5, SearchParams(category="news"))
     assert out.results[0]["type"] == "news"
     assert out.results[0]["url"] == "https://news.example/a"
@@ -154,7 +137,7 @@ async def test_engine_bing_images_category():
 
     m = orjson.dumps({"murl": "https://img.example/a.jpg", "turl": "https://t.example/a.jpg", "t": "cat"}).decode()
     html = f"<a class=\"iusc\" m='{m}'></a>"
-    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=_session_returning(html)):
+    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=http_session(text=html)):
         out = await _engine_bing("cats", 5, SearchParams(category="images"))
     assert out.results[0]["url"] == "https://img.example/a.jpg"
     assert out.results[0]["thumbnail"] == "https://t.example/a.jpg"
@@ -163,14 +146,14 @@ async def test_engine_bing_images_category():
 
 async def test_engine_mojeek_scrapes():
     html = '<ul class="results-standard"><li><h2><a href="https://moj.example/">M</a></h2><p class="s">snip</p></li></ul>'
-    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=_session_returning(html)):
+    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=http_session(text=html)):
         out = await _engine_mojeek("test", 5, SearchParams())
     assert out.results[0]["url"] == "https://moj.example/"
 
 
 async def test_engine_yahoo_scrapes_and_decodes():
     html = '<div class="algo"><h3><a href="https://r.search.yahoo.com/_x/RU=https%3A%2F%2Fy.example%2Fp/RK=2/">Y</a></h3><p class="compText">s</p></div>'
-    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=_session_returning(html)):
+    with patch("pawgrab.engine.search_provider.AsyncSession", return_value=http_session(text=html)):
         out = await _engine_yahoo("test", 5, SearchParams())
     assert out.results[0]["url"] == "https://y.example/p"
 
@@ -185,7 +168,7 @@ async def test_fetch_instant_answers():
     }
     with patch("pawgrab.engine.search_provider.settings") as s:
         s.search_instant_answers = True
-        with patch("pawgrab.engine.search_provider.AsyncSession", return_value=_json_session(payload)):
+        with patch("pawgrab.engine.search_provider.AsyncSession", return_value=http_session(json=lambda: payload)):
             answers, infoboxes = await _fetch_instant_answers("meaning of life")
     assert "42" in answers
     assert infoboxes[0]["title"] == "Life"
@@ -211,7 +194,7 @@ def test_select_engines_news_only_bing():
         assert _select_engines("duckduckgo", "news") == ["bing"]
 
 
-async def test_search_web_returns_urls():
+async def test_search_keeps_result_order():
     with patch("pawgrab.engine.search_provider.settings") as s:
         s.search_provider = "duckduckgo"
         s.model_fields_set = {"search_provider"}
@@ -223,7 +206,7 @@ async def test_search_web_returns_urls():
             new_callable=AsyncMock,
             return_value=EngineResult(results=[_r("https://a.com", "A", ""), _r("https://b.com", "B", "")]),
         ):
-            assert await search_web("q") == ["https://a.com", "https://b.com"]
+            assert [r["link"] for r in (await search("q"))["results"]] == ["https://a.com", "https://b.com"]
 
 
 async def test_search_envelope_full_shape():
@@ -275,7 +258,7 @@ def test_search_result_dataclass_defaults():
     assert r.engines == set() and r.positions == [] and r.score == 0.0 and r.type == "general"
 
 
-async def test_search_structured_is_results_list():
+async def test_search_numbers_results():
     with patch("pawgrab.engine.search_provider.settings") as s:
         s.search_provider = "duckduckgo"
         s.model_fields_set = {"search_provider"}
@@ -287,7 +270,7 @@ async def test_search_structured_is_results_list():
             new_callable=AsyncMock,
             return_value=EngineResult(results=[_r("https://a.com", "A", "snip")]),
         ):
-            items = await search_structured("q")
+            items = (await search("q"))["results"]
     assert items[0]["link"] == "https://a.com" and items[0]["position"] == 1
 
 
@@ -310,7 +293,7 @@ def test_merge_counts_one_vote_per_engine():
 
 async def test_google_pages_do_not_skip_results(monkeypatch):
     monkeypatch.setattr(settings, "google_search_api_key", "k")
-    session = _json_session({"items": []})
+    session = http_session(json=lambda: {"items": []})
     with patch("pawgrab.engine.search_provider.AsyncSession", return_value=session):
         await _engine_google("q", 20, SearchParams(page=2))
     sent = session.get.await_args.kwargs["params"]
@@ -318,7 +301,7 @@ async def test_google_pages_do_not_skip_results(monkeypatch):
 
 
 async def test_bing_year_filter_is_applied():
-    session = _session_returning("<html></html>")
+    session = http_session(text="<html></html>")
     with patch("pawgrab.engine.search_provider.AsyncSession", return_value=session):
         await _engine_bing("q", 5, SearchParams(time_range="year"))
     assert "ez5_" in session.get.await_args.kwargs["params"]["filters"]

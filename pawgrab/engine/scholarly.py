@@ -8,12 +8,12 @@ from dataclasses import dataclass
 from urllib.parse import quote, unquote, urlsplit
 
 import structlog
-from curl_cffi.requests import AsyncSession
+
+from pawgrab.engine.public_api import api_get
 
 logger = structlog.get_logger()
 
 _DOI_RE = re.compile(r"10\.\d{4,9}/[^\s?#&\"'<>]+", re.I)
-_UA = {"User-Agent": "Pawgrab/1.0 (scholarly metadata fallback)", "Accept": "application/json"}
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -63,45 +63,49 @@ def _render(meta: dict) -> str:
     return "<html><body>" + "".join(parts) + "</body></html>"
 
 
-async def _get_json(session, url: str, timeout: float) -> dict | None:
+async def _get_json(url: str, timeout: float) -> dict | None:
     try:
-        r = await session.get(url, headers=_UA, timeout=timeout)
-        return r.json() if r.status_code == 200 else None
+        return (await asyncio.wait_for(api_get(url), timeout)).json()
     except Exception:
         return None
 
 
-async def _crossref(session, doi: str, timeout: float) -> dict | None:
-    data = await _get_json(session, f"https://api.crossref.org/works/{quote(doi, safe='/')}", timeout)
-    msg = (data or {}).get("message") or {}
-    title = " ".join(msg.get("title") or []).strip()
-    if not title:
-        return None
-    date_parts = ((msg.get("published") or msg.get("issued") or {}).get("date-parts") or [[None]])[0]
+def read_crossref(work: dict) -> dict:
+    """Title, authors, venue, date and abstract of a Crossref work."""
+    date_parts = ((work.get("published") or work.get("issued") or {}).get("date-parts") or [[None]])[0]
     return {
-        "doi": msg.get("DOI") or doi,
-        "title": title,
-        "authors": [" ".join(x for x in (a.get("given"), a.get("family")) if x) or a.get("name", "") for a in msg.get("author") or []][:50],
-        "venue": " ".join(msg.get("container-title") or []) or msg.get("publisher"),
+        "title": " ".join(work.get("title") or []).strip(),
+        "authors": [" ".join(filter(None, (a.get("given"), a.get("family")))) or a.get("name") or "" for a in work.get("author") or []][:50],
+        "venue": " ".join(work.get("container-title") or []) or work.get("publisher"),
         "published": "-".join(str(p) for p in date_parts if p) or None,
-        "abstract": re.sub(r"\s+", " ", _TAG_RE.sub(" ", msg.get("abstract") or "")).strip(),
-        "subjects": msg.get("subject") or [],
+        "abstract": re.sub(r"\s+", " ", _TAG_RE.sub(" ", work.get("abstract") or "")).strip(),
     }
 
 
-async def _openalex(session, doi: str, timeout: float) -> dict | None:
-    data = await _get_json(session, f"https://api.openalex.org/works/doi:{quote(doi, safe='/')}", timeout)
-    if not data or not data.get("title"):
-        return None
+def read_openalex(work: dict) -> dict:
+    """Title, authors, venue, date and abstract of an OpenAlex work."""
     return {
-        "doi": (data.get("doi") or doi).removeprefix("https://doi.org/"),
-        "title": data["title"],
-        "authors": [(a.get("author") or {}).get("display_name", "") for a in data.get("authorships") or []][:50],
-        "venue": ((data.get("primary_location") or {}).get("source") or {}).get("display_name"),
-        "published": data.get("publication_date"),
-        "abstract": _abstract_from_inverted(data.get("abstract_inverted_index")),
-        "subjects": [c.get("display_name") for c in (data.get("concepts") or [])[:6] if c.get("display_name")],
+        "title": work.get("title") or "",
+        "authors": [(a.get("author") or {}).get("display_name") or "" for a in work.get("authorships") or []][:50],
+        "venue": ((work.get("primary_location") or {}).get("source") or {}).get("display_name"),
+        "published": work.get("publication_date"),
+        "abstract": _abstract_from_inverted(work.get("abstract_inverted_index")),
     }
+
+
+async def _crossref(doi: str, timeout: float) -> dict | None:
+    data = await _get_json(f"https://api.crossref.org/works/{quote(doi, safe='/')}", timeout)
+    work = (data or {}).get("message") or {}
+    meta = read_crossref(work)
+    return {**meta, "doi": work.get("DOI") or doi, "subjects": work.get("subject") or []} if meta["title"] else None
+
+
+async def _openalex(doi: str, timeout: float) -> dict | None:
+    work = await _get_json(f"https://api.openalex.org/works/doi:{quote(doi, safe='/')}", timeout)
+    if not work or not work.get("title"):
+        return None
+    subjects = [c["display_name"] for c in (work.get("concepts") or [])[:6] if c.get("display_name")]
+    return {**read_openalex(work), "doi": (work.get("doi") or doi).removeprefix("https://doi.org/"), "subjects": subjects}
 
 
 async def fetch_record(url: str, timeout_s: float = 6.0) -> ScholarlyRecord | None:
@@ -110,20 +114,19 @@ async def fetch_record(url: str, timeout_s: float = 6.0) -> ScholarlyRecord | No
     if not candidates or timeout_s <= 0.5:
         return None
     deadline = time.monotonic() + timeout_s
-    async with AsyncSession() as session:
-        for doi in candidates:
-            left = deadline - time.monotonic()
-            if left <= 0.5:
-                return None
-            cr, oa = await asyncio.gather(_crossref(session, doi, left), _openalex(session, doi, left))
-            meta = cr or oa
-            if not meta:
-                continue
-            if oa and not meta.get("abstract"):
-                meta["abstract"] = oa.get("abstract", "")
-            source = "crossref" if cr else "openalex"
-            if cr and oa and not cr.get("abstract") and oa.get("abstract"):
-                source = "crossref+openalex"
-            logger.info("scholarly_fallback", url=url, doi=meta["doi"], source=source)
-            return ScholarlyRecord(doi=meta["doi"], source=source, html=_render(meta), url=f"https://doi.org/{meta['doi']}")
+    for doi in candidates:
+        left = deadline - time.monotonic()
+        if left <= 0.5:
+            return None
+        cr, oa = await asyncio.gather(_crossref(doi, left), _openalex(doi, left))
+        meta = cr or oa
+        if not meta:
+            continue
+        if oa and not meta.get("abstract"):
+            meta["abstract"] = oa.get("abstract", "")
+        source = "crossref" if cr else "openalex"
+        if cr and oa and not cr.get("abstract") and oa.get("abstract"):
+            source = "crossref+openalex"
+        logger.info("scholarly_fallback", url=url, doi=meta["doi"], source=source)
+        return ScholarlyRecord(doi=meta["doi"], source=source, html=_render(meta), url=f"https://doi.org/{meta['doi']}")
     return None
