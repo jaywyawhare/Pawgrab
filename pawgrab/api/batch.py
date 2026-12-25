@@ -3,9 +3,11 @@ from __future__ import annotations
 import orjson
 from fastapi import APIRouter, Query
 
-from pawgrab.api.jobs import cancel, encode, queue_errors, require_job
+from pawgrab.api.jobs import cancel, encode, job_fields, queue_errors, require_job
+from pawgrab.engine import profiles
+from pawgrab.engine.activity import note_target
 from pawgrab.engine.metrics import metrics
-from pawgrab.models.batch import BatchJobStatus, BatchScrapeRequest, BatchScrapeResponse
+from pawgrab.models.batch import BatchJobStatus, BatchOptions, BatchScrapeRequest, BatchScrapeResponse
 from pawgrab.models.batch_extract import (
     BatchExtractJobStatus,
     BatchExtractRequest,
@@ -14,6 +16,7 @@ from pawgrab.models.batch_extract import (
 from pawgrab.models.common import JOB_ID_RESPONSES, QUEUE_RESPONSES, JobStatus
 from pawgrab.queue.manager import create_batch_extract_job, create_batch_job, get_batch_extract_job, get_batch_job
 from pawgrab.queue.pool import get_arq_pool
+from pawgrab.queue.records import append_errors, error_entry
 
 router = APIRouter(tags=["Batch"])
 
@@ -27,12 +30,19 @@ router = APIRouter(tags=["Batch"])
 async def start_batch_scrape(req: BatchScrapeRequest):
     """Start an async batch scrape and return its job ID. Poll GET /batch/{job_id} for results."""
     urls = [str(u) for u in req.urls]
+    for url in urls:
+        note_target(url)
     formats = [f.value for f in req.formats]
+    extra = job_fields(req, BatchOptions, req.webhook_events)
+    if req.scrape_options.profile:
+        await profiles.info(req.scrape_options.profile)
     webhook = str(req.webhook_url) if req.webhook_url else None
 
     async with queue_errors("batch"):
-        job_id = await create_batch_job(urls, formats, webhook_url=webhook)
+        job_id = await create_batch_job(urls, formats, webhook_url=webhook, extra=extra)
     async with queue_errors("batch", job_id):
+        if req._invalid_urls:
+            await append_errors("batch", job_id, *[error_entry(bad.url, ValueError(bad.error)) for bad in req._invalid_urls])
         pool = await get_arq_pool()
         await pool.enqueue_job(
             "batch_scrape_job",
@@ -44,7 +54,7 @@ async def start_batch_scrape(req: BatchScrapeRequest):
         )
 
     metrics.batch_total.inc()
-    return BatchScrapeResponse(job_id=job_id, status=JobStatus.QUEUED, total_urls=len(urls))
+    return BatchScrapeResponse(job_id=job_id, status=JobStatus.QUEUED, total_urls=len(urls), invalid_urls=req._invalid_urls)
 
 
 @router.get(
@@ -79,6 +89,8 @@ async def cancel_batch(job_id: str):
 async def start_batch_extract(req: BatchExtractRequest):
     """Start an async batch extraction and return its job ID. Poll GET /batch/extract/{job_id} for results."""
     urls = [str(u) for u in req.urls]
+    for url in urls:
+        note_target(url)
     webhook = str(req.webhook_url) if req.webhook_url else None
 
     async with queue_errors("batch_extract"):

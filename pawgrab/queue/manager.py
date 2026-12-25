@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import orjson
@@ -14,6 +15,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from pawgrab.config import settings
+from pawgrab.engine import access
 from pawgrab.models.batch import BatchJobStatus
 from pawgrab.models.batch_extract import BatchExtractJobStatus
 from pawgrab.models.common import PaginatedJobResult
@@ -30,6 +32,8 @@ MAX_TRIES = 5
 HEARTBEAT_S = 10.0
 _ALIVE_TTL_S = 60
 _ACTIVE_KEY = "pawgrab:active_jobs"
+_WORKER_KEY = "pawgrab:worker_seen"
+_WORKER_TTL_S = 180
 DEAD_ERROR = "The worker stopped before the job finished"
 TERMINAL = (CrawlStatus.COMPLETED, CrawlStatus.FAILED, CrawlStatus.CANCELLED)
 
@@ -62,6 +66,15 @@ async def get_redis() -> Redis:
     return _redis
 
 
+async def load_listed(index: str, key_of: Callable[[str], str]) -> list[dict]:
+    """The hashes of the records whose ids are in the set *index*."""
+    redis = await get_redis()
+    pipe = redis.pipeline()
+    for record_id in await redis.smembers(index):
+        pipe.hgetall(key_of(record_id))
+    return [data for data in await pipe.execute() if data]
+
+
 async def close_redis():
     global _redis
     if _redis:
@@ -78,8 +91,16 @@ def _results_key(prefix: str, job_id: str) -> str:
     return f"{_key(prefix, job_id)}:results"
 
 
-def _jobs_index(prefix: str) -> str:
-    return f"pawgrab:{prefix}:index"
+def _errors_key(prefix: str, job_id: str) -> str:
+    return f"{_key(prefix, job_id)}:errors"
+
+
+def _done_key(prefix: str, job_id: str) -> str:
+    return f"{_key(prefix, job_id)}:done"
+
+
+def _jobs_index(prefix: str, owner: str = "") -> str:
+    return f"pawgrab:{prefix}:index" + (f":{owner}" if owner else "")
 
 
 def _alive_key(prefix: str, job_id: str) -> str:
@@ -111,12 +132,34 @@ async def begin_run(prefix: str, job_id: str, run_id: str, job_try: int) -> bool
     return True
 
 
-async def end_run(prefix: str, job_id: str, *, finished: bool) -> None:
-    """Drop the heartbeat, and unlist the job if it is finished."""
+async def end_run(prefix: str, job_id: str, *, finished: bool, run_id: str | None = None) -> None:
+    """Drop the heartbeat, and unlist the job if it is finished, unless a newer run has taken over."""
     redis = await get_redis()
+    if run_id and await redis.hget(_key(prefix, job_id), "run_id") != run_id:
+        return
     await redis.delete(_alive_key(prefix, job_id))
     if finished:
         await redis.srem(_ACTIVE_KEY, f"{prefix}:{job_id}")
+
+
+async def recent_statuses(prefix: str, limit: int = 500) -> list[str]:
+    """Statuses of the caller's newest jobs."""
+    redis = await get_redis()
+    pipe = redis.pipeline()
+    for job_id in await redis.zrevrange(_jobs_index(prefix, access.owner_id()), 0, limit - 1):
+        pipe.hget(_key(prefix, job_id), "status")
+    return [status for status in await pipe.execute() if status]
+
+
+async def report_worker() -> None:
+    """Record that a worker is running."""
+    redis = await get_redis()
+    await redis.set(_WORKER_KEY, "1", ex=_WORKER_TTL_S)
+
+
+async def worker_seen() -> bool:
+    redis = await get_redis()
+    return bool(await redis.exists(_WORKER_KEY))
 
 
 async def is_running(prefix: str, job_id: str) -> bool:
@@ -132,6 +175,19 @@ async def _is_dead(prefix: str, job_id: str, data: dict) -> bool:
     if int(data.get("run_try", 1)) < MAX_TRIES and await redis.exists(f"arq:job:{data['run_id']}"):
         return False
     return await redis.hget(_key(prefix, job_id), "status") == CrawlStatus.IN_PROGRESS.value
+
+
+async def read_job(prefix: str, job_id: str) -> dict:
+    """Stored fields of a job, marked as failed if it lost its worker; empty if the caller has no such job."""
+    if not JOB_ID_RE.match(job_id):
+        return {}
+    redis = await get_redis()
+    data = await redis.hgetall(_key(prefix, job_id))
+    if not data or not access.owns(data.get("owner")):
+        return {}
+    if await _is_dead(prefix, job_id, data):
+        data.update(status=CrawlStatus.FAILED.value, error=DEAD_ERROR)
+    return data
 
 
 async def collect_dead_jobs() -> list[tuple[str, dict]]:
@@ -161,14 +217,18 @@ async def _create_job(prefix: str, fields: dict[str, Any], *, webhook_url: str |
             "error": "",
             "webhook_url": webhook_url or "",
             "created_at": now,
+            "owner": access.owner_id(),
         }
     )
     await redis.hset(_key(prefix, job_id), mapping=fields)
     await redis.expire(_key(prefix, job_id), settings.job_ttl_seconds)
 
-    index = _jobs_index(prefix)
-    await redis.zadd(index, {job_id: now})
-    await redis.zremrangebyscore(index, 0, now - max(_JOBS_INDEX_KEEP_S, 2 * settings.job_ttl_seconds))
+    await redis.sadd(_ACTIVE_KEY, f"{prefix}:{job_id}")
+    keep = max(_JOBS_INDEX_KEEP_S, 2 * settings.job_ttl_seconds)
+    for index in {_jobs_index(prefix), _jobs_index(prefix, access.owner_id())}:
+        await redis.zadd(index, {job_id: now})
+        await redis.zremrangebyscore(index, 0, now - keep)
+        await redis.expire(index, keep)
     return job_id
 
 
@@ -178,18 +238,16 @@ async def list_jobs(prefix: str, *, page: int = 1, limit: int = 50) -> tuple[lis
     @return tuple - (job summaries, total number of jobs)
     """
     redis = await get_redis()
-    index = _jobs_index(prefix)
+    index = _jobs_index(prefix, access.owner_id())
     total = await redis.zcard(index)
     start = (page - 1) * limit
     job_ids = await redis.zrevrange(index, start, start + limit - 1)
     jobs = []
     for jid in job_ids:
-        data = await redis.hgetall(_key(prefix, jid))
+        data = await read_job(prefix, jid)
         if not data:
             await redis.zrem(index, jid)
             continue
-        if await _is_dead(prefix, jid, data):
-            data.update(status=CrawlStatus.FAILED.value, error=DEAD_ERROR)
         jobs.append(
             {
                 "job_id": jid,
@@ -206,16 +264,25 @@ async def cancel_job(prefix: str, job_id: str) -> bool:
 
     @return bool - False if the job is unknown or already over
     """
-    if not JOB_ID_RE.match(job_id):
+    data = await read_job(prefix, job_id)
+    if not data or data.get("status") in TERMINAL:
         return False
-    redis = await get_redis()
-    key = _key(prefix, job_id)
-    data = await redis.hgetall(key)
-    if not data or data.get("status") in TERMINAL or await _is_dead(prefix, job_id, data):
-        return False
-    await redis.hset(key, mapping={"cancel_requested": "1"})
-    await redis.expire(key, settings.job_ttl_seconds)
+    await update_job(prefix, job_id, cancel_requested="1")
     return True
+
+
+async def cancel_jobs_of(owner: str) -> int:
+    """Cancel the running jobs of an API key.
+
+    @return int - number of jobs cancelled
+    """
+    redis = await get_redis()
+    cancelled = 0
+    for member in await redis.smembers(_ACTIVE_KEY):
+        prefix, job_id = member.split(":")
+        if await redis.hget(_key(prefix, job_id), "owner") == owner:
+            cancelled += await cancel_job(prefix, job_id)
+    return cancelled
 
 
 async def is_cancel_requested(prefix: str, job_id: str) -> bool:
@@ -264,14 +331,10 @@ async def _load_job(model: type[PaginatedJobResult], prefix: str, job_id: str, *
 
     @param counters str - integer fields to copy from the status hash
     """
-    if not JOB_ID_RE.match(job_id):
-        return None
-    redis = await get_redis()
-    data = await redis.hgetall(_key(prefix, job_id))
+    data = await read_job(prefix, job_id)
     if not data:
         return None
-    if await _is_dead(prefix, job_id, data):
-        data.update(status=CrawlStatus.FAILED.value, error=DEAD_ERROR)
+    redis = await get_redis()
     start = (page - 1) * limit
     raw = await redis.lrange(_results_key(prefix, job_id), start, start + limit - 1)
     total = await redis.llen(_results_key(prefix, job_id))
@@ -290,6 +353,8 @@ async def _load_job(model: type[PaginatedJobResult], prefix: str, job_id: str, *
         limit=limit,
         total_results=total,
         has_next=(start + len(results)) < total,
+        error_count=await redis.llen(_errors_key(prefix, job_id)),
+        stop_reason=data.get("stop_reason") or None,
         **{name: int(data.get(name, 0)) for name in counters},
     )
 
@@ -304,22 +369,32 @@ async def update_job(prefix: str, job_id: str, **fields: Any) -> None:
         await redis.expire(key, settings.job_ttl_seconds)
 
 
-async def append_result(prefix: str, job_id: str, result_dict: dict) -> None:
+async def append_result(prefix: str, job_id: str, result_dict: dict, *, done: int | None = None) -> int:
+    """Store a result.
+
+    @param done int - batch position to mark as processed in the same step
+    @return int - bytes of results the job has stored so far
+    """
     redis = await get_redis()
     key = _results_key(prefix, job_id)
-    await redis.rpush(key, orjson.dumps(result_dict).decode())
-    await redis.expire(key, settings.job_ttl_seconds)
+    body = orjson.dumps(result_dict)
+    async with redis.pipeline() as pipe:
+        pipe.hincrby(_key(prefix, job_id), "result_bytes", len(body))
+        pipe.expire(_key(prefix, job_id), settings.job_ttl_seconds)
+        pipe.rpush(key, body.decode())
+        pipe.expire(key, settings.job_ttl_seconds)
+        pipe.expire(_errors_key(prefix, job_id), settings.job_ttl_seconds)
+        if done is not None:
+            pipe.sadd(_done_key(prefix, job_id), done)
+            pipe.expire(_done_key(prefix, job_id), settings.job_ttl_seconds)
+        stored = await pipe.execute()
+    return stored[0]
 
 
 async def clear_results(prefix: str, job_id: str) -> None:
     redis = await get_redis()
-    await redis.delete(_results_key(prefix, job_id))
-
-
-async def get_webhook_url(prefix: str, job_id: str) -> str | None:
-    redis = await get_redis()
-    url = await redis.hget(_key(prefix, job_id), "webhook_url")
-    return url if url else None
+    await redis.delete(_results_key(prefix, job_id), _errors_key(prefix, job_id), _done_key(prefix, job_id))
+    await redis.hset(_key(prefix, job_id), mapping={"result_bytes": 0})
 
 
 async def create_job(
@@ -329,6 +404,7 @@ async def create_job(
     formats: list[str],
     *,
     webhook_url: str | None = None,
+    extra: dict[str, str] | None = None,
 ) -> str:
     return await _create_job(
         "crawl",
@@ -338,19 +414,20 @@ async def create_job(
             "max_depth": max_depth,
             "formats": orjson.dumps(formats).decode(),
             "pages_scraped": 0,
+            **(extra or {}),
         },
         webhook_url=webhook_url,
     )
 
 
-async def create_batch_job(urls: list[str], formats: list[str], *, webhook_url: str | None = None) -> str:
+async def create_batch_job(urls: list[str], formats: list[str], *, webhook_url: str | None = None, extra: dict[str, str] | None = None) -> str:
     return await _create_job(
         "batch",
         {
-            "urls": orjson.dumps(urls).decode(),
             "total_urls": len(urls),
             "formats": orjson.dumps(formats).decode(),
             "urls_scraped": 0,
+            **(extra or {}),
         },
         webhook_url=webhook_url,
     )
@@ -383,14 +460,15 @@ async def get_batch_extract_job(job_id: str, *, page: int = 1, limit: int = 50) 
 
 async def prepare_resume(job_id: str, run_id: str) -> None:
     """Reset a stopped crawl so that only queue entry *run_id* can pick it up."""
-    await update_job("crawl", job_id, status=CrawlStatus.QUEUED, error="", cancel_requested="0", run_id=run_id)
+    await update_job("crawl", job_id, status=CrawlStatus.QUEUED, error="", stop_reason="", started_at=0, cancel_requested="0", run_id=run_id)
+    await (await get_redis()).sadd(_ACTIVE_KEY, f"crawl:{job_id}")
 
 
 def _checkpoint_key(job_id: str) -> str:
     return f"{_key('crawl', job_id)}:checkpoint"
 
 
-async def save_checkpoint(job_id: str, *, visited: set[str], queue: list[tuple[str, int]], pages_scraped: int, cookie_jar: dict[str, str]) -> None:
+async def save_checkpoint(job_id: str, *, visited: set[str], queue: list[tuple[str, int]], pages_scraped: int, cookie_jar: dict[str, str], root: str | None = None) -> None:
     redis = await get_redis()
     await redis.set(
         _checkpoint_key(job_id),
@@ -400,7 +478,9 @@ async def save_checkpoint(job_id: str, *, visited: set[str], queue: list[tuple[s
                 "queue": queue,
                 "pages_scraped": pages_scraped,
                 "cookie_jar": cookie_jar,
+                "root": root,
                 "results": await redis.llen(_results_key("crawl", job_id)),
+                "errors": await redis.llen(_errors_key("crawl", job_id)),
             }
         ).decode(),
         ex=settings.job_ttl_seconds,
@@ -419,8 +499,11 @@ async def load_checkpoint(job_id: str) -> dict | None:
         data["queue"] = [tuple(q) for q in data["queue"]]
     except (orjson.JSONDecodeError, KeyError):
         return None
-    if data.get("results"):
-        await redis.ltrim(_results_key("crawl", job_id), 0, data["results"] - 1)
+    for key, kept in ((_results_key("crawl", job_id), data.get("results")), (_errors_key("crawl", job_id), data.get("errors"))):
+        if kept:
+            await redis.ltrim(key, 0, kept - 1)
+        elif kept == 0:
+            await redis.delete(key)
     return data
 
 
@@ -454,8 +537,6 @@ async def subscribe_events(job_id: str):
             message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
             if message is not None and message["type"] == "message":
                 data = message["data"]
-                if isinstance(data, bytes):
-                    data = data.decode()
                 last_event = time.monotonic()
                 yield data
                 try:

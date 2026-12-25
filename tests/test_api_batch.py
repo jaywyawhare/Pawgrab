@@ -2,6 +2,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from pawgrab.config import settings
+
 
 def _queue(**pool):
     return patch.multiple(
@@ -13,10 +15,11 @@ def _queue(**pool):
 
 @pytest.mark.parametrize(
     "body",
-    [{}, {"urls": []}, {"urls": [f"https://example.com/{i}" for i in range(101)]}, {"urls": ["not-a-url"]}],
+    [{}, {"urls": []}, {"urls": [f"https://example.com/{i}" for i in range(6)]}, {"urls": ["not-a-url"]}],
     ids=["missing_urls", "empty_urls", "too_many_urls", "invalid_url"],
 )
-async def test_batch_scrape_refuses_bad_input(client, body):
+async def test_batch_scrape_refuses_bad_input(client, body, monkeypatch):
+    monkeypatch.setattr(settings, "batch_max_urls", 5)
     assert (await client.post("/batch/scrape", json=body)).status_code == 422
 
 

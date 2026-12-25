@@ -1,8 +1,20 @@
 from __future__ import annotations
 
-import re
 from abc import ABC, abstractmethod
-from urllib.parse import parse_qsl, urlencode, urlparse
+from collections.abc import Callable
+from urllib.parse import urlparse
+
+import regex
+
+from pawgrab.engine.crawl_scope import dedupe_key
+from pawgrab.engine.documents.detect import DOCUMENT_EXTENSIONS
+
+_MATCH_TIMEOUT_S = 0.1
+_MAX_MATCHED_CHARS = 2_000
+
+
+class SlowPatternError(ValueError):
+    pass
 
 
 class URLFilter(ABC):
@@ -39,14 +51,25 @@ class PathFilter(URLFilter):
         include_patterns: list[str] | None = None,
         exclude_patterns: list[str] | None = None,
     ):
-        self.include_re = [re.compile(p) for p in (include_patterns or [])]
-        self.exclude_re = [re.compile(p) for p in (exclude_patterns or [])]
+        self.include_re = [regex.compile(p) for p in (include_patterns or [])]
+        self.exclude_re = [regex.compile(p) for p in (exclude_patterns or [])]
+
+    @staticmethod
+    def _matches(patterns: list[regex.Pattern], path: str) -> bool:
+        """Whether any pattern matches, raising SlowPatternError for one that backtracks without end."""
+        for pattern in patterns:
+            try:
+                if pattern.search(path, timeout=_MATCH_TIMEOUT_S, concurrent=True):
+                    return True
+            except TimeoutError:
+                raise SlowPatternError(f"Path pattern takes too long to match: {pattern.pattern}") from None
+        return False
 
     def accept(self, url: str) -> bool:
-        path = urlparse(url).path
-        if any(p.search(path) for p in self.exclude_re):
+        path = urlparse(url).path[:_MAX_MATCHED_CHARS]
+        if self._matches(self.exclude_re, path):
             return False
-        return not self.include_re or any(p.search(path) for p in self.include_re)
+        return not self.include_re or self._matches(self.include_re, path)
 
 
 class ContentTypeFilter(URLFilter):
@@ -92,34 +115,26 @@ class ContentTypeFilter(URLFilter):
         }
     )
 
+    def __init__(self, documents: bool = False):
+        self._blocked = self._BLOCKED_EXTENSIONS - DOCUMENT_EXTENSIONS if documents else self._BLOCKED_EXTENSIONS
+
     def accept(self, url: str) -> bool:
         path = urlparse(url).path.lower()
         _, dot, ext = path.rpartition(".")
-        return dot + ext not in self._BLOCKED_EXTENSIONS
+        return dot + ext not in self._blocked
 
 
 class DuplicateFilter(URLFilter):
-    def __init__(self):
+    def __init__(self, key: Callable[[str], str] = dedupe_key):
         self._seen: set[str] = set()
+        self._key = key
 
     def accept(self, url: str) -> bool:
-        normalized = self._normalize(url)
+        normalized = self._key(url)
         if normalized in self._seen:
             return False
         self._seen.add(normalized)
         return True
-
-    @staticmethod
-    def _normalize(url: str) -> str:
-        parsed = urlparse(url)
-        host = (parsed.hostname or "").removeprefix("www.")
-        if parsed.port and parsed.port not in (80, 443):
-            host = f"{host}:{parsed.port}"
-        path = parsed.path.rstrip("/") or "/"
-        if parsed.query:
-            query = urlencode(sorted(parse_qsl(parsed.query, keep_blank_values=True)))
-            return f"{parsed.scheme}://{host}{path}?{query}"
-        return f"{parsed.scheme}://{host}{path}"
 
 
 class FilterChain(URLFilter):

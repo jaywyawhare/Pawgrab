@@ -7,6 +7,7 @@ import orjson
 import structlog
 from croniter import croniter
 
+from pawgrab.engine import access, api_keys
 from pawgrab.engine.metrics import metrics
 from pawgrab.models.crawl import CrawlStatus
 from pawgrab.queue import manager
@@ -14,6 +15,7 @@ from pawgrab.queue import manager
 logger = structlog.get_logger()
 _SCHEDULE_PREFIX = "pawgrab:schedule:"
 _SCHEDULES_SET = "pawgrab:schedules"
+_MAX_SCHEDULES = 500
 
 
 def _key(schedule_id: str) -> str:
@@ -36,6 +38,7 @@ def _deserialize_schedule(data: dict) -> dict:
         "next_run": int(data.get("next_run", 0)),
         "run_count": int(data.get("run_count", 0)),
         "enabled": data.get("enabled") == "1",
+        "owner": data.get("owner", ""),
         "last_job_id": data.get("last_job_id") or None,
     }
 
@@ -60,8 +63,10 @@ async def create_schedule(
     webhook_url: str | None = None,
     strategy: str = "bfs",
 ) -> str:
-    """Store a schedule and return its ID. Raises ValueError on a bad cron expression."""
+    """Store a schedule and return its ID. Raises ValueError on a bad cron expression or one schedule too many."""
     validate_cron(cron)
+    if sum(schedule["owner"] == access.owner_id() for schedule in await list_schedules()) >= _MAX_SCHEDULES:
+        raise ValueError(f"The limit of {_MAX_SCHEDULES} schedules is reached; delete one first")
     schedule_id = uuid.uuid4().hex[:12]
     redis = await manager.get_redis()
     data = {
@@ -78,9 +83,9 @@ async def create_schedule(
         "next_run": str(_next_cron_time(cron)),
         "run_count": "0",
         "enabled": "1",
+        "owner": access.owner_id(),
     }
-    key = _key(schedule_id)
-    await redis.hset(key, mapping=data)
+    await redis.hset(_key(schedule_id), mapping=data)
     await redis.sadd(_SCHEDULES_SET, schedule_id)
     logger.info("schedule_created", schedule_id=schedule_id, cron=cron, url=url)
     return schedule_id
@@ -89,21 +94,13 @@ async def create_schedule(
 async def get_schedule(schedule_id: str) -> dict | None:
     redis = await manager.get_redis()
     data = await redis.hgetall(_key(schedule_id))
-    return _deserialize_schedule(data) if data else None
+    return _deserialize_schedule(data) if data and access.owns(data.get("owner")) else None
 
 
 async def list_schedules() -> list[dict]:
-    redis = await manager.get_redis()
-    ids = await redis.smembers(_SCHEDULES_SET)
-    if not ids:
-        return []
-    pipe = redis.pipeline()
-    for sid in ids:
-        pipe.hgetall(_key(sid))
-    all_data = await pipe.execute()
     result = []
-    for data in all_data:
-        if not data:
+    for data in await manager.load_listed(_SCHEDULES_SET, _key):
+        if not access.owns(data.get("owner")):
             continue
         try:
             result.append(_deserialize_schedule(data))
@@ -113,6 +110,8 @@ async def list_schedules() -> list[dict]:
 
 
 async def delete_schedule(schedule_id: str) -> bool:
+    if access.current() is not None and await get_schedule(schedule_id) is None:
+        return False
     redis = await manager.get_redis()
     deleted = await redis.delete(_key(schedule_id))
     await redis.srem(_SCHEDULES_SET, schedule_id)
@@ -173,11 +172,15 @@ async def run_due_schedules(arq_pool) -> int:
         job_id = None
         try:
             previous = await manager.get_job(s["last_job_id"], limit=1) if s["last_job_id"] else None
-            if previous and previous.status in (CrawlStatus.QUEUED, CrawlStatus.IN_PROGRESS):
-                logger.warning("schedule_skipped_still_running", schedule_id=s["schedule_id"], job_id=s["last_job_id"])
+            owner = await api_keys.get(s["owner"]) if s["owner"] else None
+            running = previous and previous.status not in manager.TERMINAL
+            if running or (s["owner"] and owner is None):
+                reason = "still_running" if running else "key_inactive"
+                logger.warning(f"schedule_skipped_{reason}", schedule_id=s["schedule_id"], job_id=s["last_job_id"], key_id=s["owner"])
                 await update_schedule_run(s["schedule_id"], s["cron"], skipped=True)
                 continue
-            job_id = await manager.create_job(s["url"], s["max_pages"], s["max_depth"], s["formats"], webhook_url=s["webhook_url"])
+            with access.acting_as(owner):
+                job_id = await manager.create_job(s["url"], s["max_pages"], s["max_depth"], s["formats"], webhook_url=s["webhook_url"])
             await arq_pool.enqueue_job(
                 "crawl_job",
                 job_id,

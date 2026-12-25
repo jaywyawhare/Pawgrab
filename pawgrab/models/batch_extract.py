@@ -36,6 +36,6 @@ class BatchExtractResponse(AsyncJobResponse):
 
 
 class BatchExtractJobStatus(PaginatedJobResult):
-    urls_extracted: int = Field(default=0, description="URLs extracted so far")
+    urls_extracted: int = Field(default=0, description="URLs processed so far, failed ones included")
     total_urls: int = Field(default=0, description="Total URLs in batch")
     results: list[ExtractResponse] = []

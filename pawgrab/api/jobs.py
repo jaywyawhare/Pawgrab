@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import AsyncIterator
 
 import orjson
 import structlog
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from redis.exceptions import RedisError
 
-from pawgrab.exceptions import PawgrabError
+from pawgrab.exceptions import ErrorCode, PawgrabError
 from pawgrab.models.common import JobStatus
 from pawgrab.queue import manager
 from pawgrab.queue.pool import JOB_ID_RE
 
 logger = structlog.get_logger()
+_MAX_OPTIONS_CHARS = 256_000
 
 
 def encode(value: dict | list | None) -> str | None:
@@ -19,9 +23,30 @@ def encode(value: dict | list | None) -> str | None:
     return orjson.dumps(value).decode() if value else None
 
 
+def job_fields(request: BaseModel, options: type[BaseModel], events: list | None) -> dict[str, str]:
+    """Job fields for the options a caller set and the webhook events they chose.
+
+    @param options type - model whose fields the worker reads
+    """
+    set_options = request.model_dump_json(include=set(options.model_fields), exclude_unset=True)
+    if len(set_options) > _MAX_OPTIONS_CHARS:
+        raise PawgrabError(status_code=422, code=ErrorCode.VALIDATION_ERROR, message="scrape_options are too large for a job")
+    return {"options": set_options, **({"webhook_events": orjson.dumps(events).decode()} if events else {})}
+
+
 def _check_job_id(job_id: str) -> None:
     if not JOB_ID_RE.match(job_id):
         raise PawgrabError.invalid_job_id()
+
+
+def paging(total: int, page: int, limit: int) -> dict:
+    """The fields that tell where a page of a list stands."""
+    return {"total": total, "page": page, "limit": limit, "has_next": page * limit < total}
+
+
+def event_stream(events: AsyncIterator[str]) -> StreamingResponse:
+    """Send Server-Sent Events that no proxy buffers or caches."""
+    return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 async def require_job(getter, job_id: str, **page):

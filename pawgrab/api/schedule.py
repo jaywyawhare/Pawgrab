@@ -5,6 +5,7 @@ from pawgrab.engine.scheduler import create_schedule, delete_schedule, get_sched
 from pawgrab.exceptions import ErrorCode, PawgrabError
 from pawgrab.models.common import ErrorResponse
 from pawgrab.models.schedule import CreateScheduleRequest, ScheduleInfo, ScheduleListResponse
+from pawgrab.utils.url_safety import assert_allowed_target
 
 logger = structlog.get_logger()
 router = APIRouter(tags=["Schedule"])
@@ -17,6 +18,7 @@ router = APIRouter(tags=["Schedule"])
 )
 async def create_scheduled_crawl(req: CreateScheduleRequest):
     """Create a scheduled recurring crawl."""
+    assert_allowed_target(str(req.url))
     try:
         schedule_id = await create_schedule(
             url=str(req.url),

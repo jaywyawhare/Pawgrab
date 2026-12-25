@@ -41,7 +41,7 @@ async def test_map_error_handling(client):
 async def test_map_search_ranks_every_url_not_just_the_first_ones(client):
     urls = [f"https://example.com/page{i}" for i in range(50)] + ["https://example.com/pricing"]
 
-    async def discover(url, *, include_subdomains, limit):
+    async def discover(url, *, limit, **kwargs):
         return urls[:limit], "sitemap"
 
     with patch("pawgrab.api.map.discover_urls", discover):
