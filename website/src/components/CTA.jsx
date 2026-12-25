@@ -1,24 +1,15 @@
 import gsap from 'gsap'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
-import { useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
-
-gsap.registerPlugin(ScrollTrigger)
+import { useGsap } from '../hooks/useGsap'
 
 export default function CTA() {
-  const ref = useRef(null)
-
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const ctx = gsap.context(() => {
-      gsap.fromTo(ref.current.children,
-        { y: 20, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.5, stagger: 0.08, ease: 'power2.out',
-          scrollTrigger: { trigger: ref.current, start: 'top 85%' } }
-      )
-    })
-    return () => ctx.revert()
-  }, [])
+  const ref = useGsap((el) => {
+    gsap.fromTo(el.children,
+      { y: 20, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.5, stagger: 0.08, ease: 'power2.out',
+        scrollTrigger: { trigger: el, start: 'top 85%' } }
+    )
+  })
 
   return (
     <div ref={ref} className="cta">

@@ -1,31 +1,26 @@
 import gsap from 'gsap'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useGsap } from '../hooks/useGsap'
 import { useWebGraph } from '../hooks/useWebGraph'
 import { CopyIcon, GitHubIcon } from './icons'
 
 export default function Hero() {
   const canvasRef = useWebGraph()
-  const inner = useRef(null)
+  const inner = useGsap(() => {
+    const tl = gsap.timeline({ delay: 0.3, defaults: { ease: 'power3.out' } })
+    tl.fromTo('.hero__badge', { y: 16, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5 })
+      .fromTo('.hero__title', { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: 0.6 }, '-=0.3')
+      .fromTo('.hero__subtitle', { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5 }, '-=0.35')
+      .fromTo('.hero__install', { y: 16, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5 }, '-=0.3')
+      .fromTo('.hero__actions', { y: 12, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4 }, '-=0.25')
+  })
   const [copied, setCopied] = useState(false)
 
   const handleCopy = useCallback(() => {
     navigator.clipboard.writeText('pip install pawgrab')
     setCopied(true)
     setTimeout(() => setCopied(false), 1500)
-  }, [])
-
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const ctx = gsap.context(() => {
-      const tl = gsap.timeline({ delay: 0.3, defaults: { ease: 'power3.out' } })
-      tl.fromTo('.hero__badge', { y: 16, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5 })
-        .fromTo('.hero__title', { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: 0.6 }, '-=0.3')
-        .fromTo('.hero__subtitle', { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5 }, '-=0.35')
-        .fromTo('.hero__install', { y: 16, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5 }, '-=0.3')
-        .fromTo('.hero__actions', { y: 12, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4 }, '-=0.25')
-    }, inner)
-    return () => ctx.revert()
   }, [])
 
   return (
@@ -45,8 +40,8 @@ export default function Hero() {
         </h1>
 
         <p className="hero__subtitle">
-          Professional-grade web scraping API with anti-bot evasion,
-          multiple output formats, async crawling, and LLM-ready extraction.
+          A web scraping API with anti-bot evasion,
+          six output formats, async crawling, and LLM extraction.
         </p>
 
         <div className="hero__install" onClick={handleCopy}>

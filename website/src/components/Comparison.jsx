@@ -1,8 +1,5 @@
 import gsap from 'gsap'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
-import { useEffect, useRef } from 'react'
-
-gsap.registerPlugin(ScrollTrigger)
+import { useGsap } from '../hooks/useGsap'
 
 const numbers = [
   { value: '6', label: 'Output Formats' },
@@ -64,34 +61,28 @@ function ToolRow({ tool, index }) {
 }
 
 export default function Comparison() {
-  const ref = useRef(null)
-
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const ctx = gsap.context(() => {
-      gsap.fromTo('.perf__numbers .numbers__item',
-        { y: 20, opacity: 0 },
-        { y: 0, opacity: 1, duration: 0.5, stagger: 0.06, ease: 'power2.out',
-          scrollTrigger: { trigger: '.perf__numbers', start: 'top 80%' } }
-      )
-      gsap.from('.bench__card', {
-        scrollTrigger: { trigger: '.bench__card', start: 'top 85%' },
-        opacity: 0,
-        y: 30,
-        duration: 0.6,
-      })
-    }, ref)
-    return () => ctx.revert()
-  }, [])
+  const ref = useGsap(() => {
+    gsap.fromTo('.perf__numbers .numbers__item',
+      { y: 20, opacity: 0 },
+      { y: 0, opacity: 1, duration: 0.5, stagger: 0.06, ease: 'power2.out',
+        scrollTrigger: { trigger: '.perf__numbers', start: 'top 80%' } }
+    )
+    gsap.from('.bench__card', {
+      scrollTrigger: { trigger: '.bench__card', start: 'top 85%' },
+      opacity: 0,
+      y: 30,
+      duration: 0.6,
+    })
+  })
 
   return (
     <section className="comparison" id="comparison" ref={ref}>
       <div className="comparison__inner">
         <div className="section-header">
           <span className="section-label">Performance</span>
-          <h2 className="section-title">How Pawgrab stacks up</h2>
+          <h2 className="section-title">Pawgrab in numbers</h2>
           <p className="section-desc">
-            Key metrics and real benchmarks against popular scraping tools.
+            Feature counts, and latency next to other scraping tools.
           </p>
         </div>
 

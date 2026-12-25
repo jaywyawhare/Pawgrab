@@ -1,12 +1,8 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import gsap from 'gsap'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { codeTheme } from '../codeTheme'
 import CopyButton from './CopyButton'
-
-gsap.registerPlugin(ScrollTrigger)
 
 const tabs = [
   {
@@ -62,7 +58,7 @@ print(data["markdown"])`,
         <path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
       </>
     ),
-    description: 'Async site crawling with BFS, DFS, or BestFirst strategies. Stream results via SSE in real-time.',
+    description: 'Async site crawling with BFS, DFS, or BestFirst strategies. Results stream over SSE.',
     python: `import requests
 
 resp = requests.post("http://localhost:8000/crawl", json={
@@ -287,32 +283,20 @@ function CodePanel({ code, language }) {
 export default function FeatureTabs() {
   const [active, setActive] = useState('scrape')
   const [lang, setLang] = useState('python')
-  const sectionRef = useRef(null)
   const tab = tabs.find((t) => t.id === active)
 
-  useEffect(() => {
-    const ctx = gsap.context(() => {
-      gsap.from('.feature-tabs', {
-        scrollTrigger: { trigger: '.feature-tabs', start: 'top 85%' },
-        opacity: 0,
-        y: 40,
-        duration: 0.7,
-      })
-    }, sectionRef)
-    return () => ctx.revert()
-  }, [])
 
   const codeText = lang === 'python' ? tab.python : tab.curl
 
   return (
-    <section className="feature-tabs" ref={sectionRef}>
+    <section className="feature-tabs">
       <div className="feature-tabs__inner">
         <div className="section-header">
           <span className="section-label">Endpoints</span>
-          <h2 className="section-title">One API, endless possibilities</h2>
+          <h2 className="section-title">One API for every step</h2>
           <p className="section-desc">
             Scrape pages, crawl sites, extract structured data, search the web,
-            and map sitemaps, all from a unified REST API.
+            and map sitemaps over REST.
           </p>
         </div>
 
