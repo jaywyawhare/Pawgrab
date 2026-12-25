@@ -48,11 +48,19 @@ nav:
   - Guides:
     - Scraping: scraping.md
     - Crawling: crawling.md
+    - Documents: documents.md
     - Extraction: extraction.md
+    - Search and answers: search.md
+    - Product and site data: site-data.md
+    - Brand and style guide: brand.md
+    - Monitors: monitors.md
     - Agent: agent.md
     - Live interact: interact.md
+    - Browser sessions: browser-sessions.md
     - Content index: index-search.md
     - Anti-bot: anti-bot.md
+    - Webhooks: webhooks.md
+    - API keys and activity: access.md
     - Reliability: reliability.md
   - API Reference: api.md
   - MCP Server: mcp.md

@@ -9,20 +9,20 @@ Pawgrab reads environment variables that start with `PAWGRAB_`. It also reads a 
 | `PAWGRAB_HOST` | `0.0.0.0` | Address `pawgrab serve` listens on. |
 | `PAWGRAB_PORT` | `8000` | Port `pawgrab serve` listens on. |
 | `PAWGRAB_LOG_LEVEL` | `info` | `debug`, `info`, `warning` or `error`. `debug` prints readable lines instead of JSON. |
-| `PAWGRAB_API_KEY` | empty | Key clients send as `Authorization: Bearer <key>`. Empty means no authentication. |
+| `PAWGRAB_API_KEY` | empty | Admin key, sent as `Authorization: Bearer <key>`. Empty means no authentication. It is needed before you can create [more keys](access.md) with their own limits. |
 | `PAWGRAB_ALLOW_UNAUTHENTICATED` | `false` | Set to `true` to confirm that running without a key is intended. The Docker image needs either this or an API key to start. |
 | `PAWGRAB_CORS_ALLOW_ORIGINS` | empty | Comma-separated browser origins that may call the API. Empty means none. |
 | `PAWGRAB_TRUSTED_PROXY_IPS` | empty | Comma-separated addresses or CIDR ranges of your reverse proxies. Only their `X-Forwarded-For` header is believed. Set it behind nginx or a load balancer, or every client shares one rate limit. |
-| `PAWGRAB_MAX_REQUEST_BODY_BYTES` | `26214400` | Largest accepted request body (25 MiB). Larger requests get `413`. |
+| `PAWGRAB_MAX_REQUEST_BODY_BYTES` | `26214400` | Largest accepted request body (25 MiB). Larger requests get `413`. It also limits [uploaded documents](documents.md#limits). |
 | `PAWGRAB_MAX_TIMEOUT` | `120000` | Longest time in milliseconds a single fetch may take. |
-| `PAWGRAB_SSE_MAX_DURATION` | `3600` | Seconds a `/crawl/{job_id}/stream` connection may stay open. |
+| `PAWGRAB_SSE_MAX_DURATION` | `3600` | Seconds a `/crawl/{job_id}/stream` or `/agent/jobs/{job_id}/events` connection may stay open. |
 
 ## Rate limits
 
 | Variable | Default | Description |
 |---|---|---|
 | `PAWGRAB_API_RATE_LIMIT_RPM` | `600` | Requests per minute for each API client, by API key, or by address without a valid key. `/health`, `/status`, `/metrics` and the docs pages do not count. |
-| `PAWGRAB_API_RATE_LIMITS` | empty | JSON object that overrides the limit for particular keys, for example `{"key-a": 1200}`. |
+| `PAWGRAB_API_RATE_LIMITS` | empty | JSON object that overrides the limit for particular keys, for example `{"key-a": 1200}`. For [managed keys](access.md), set `rate_limit_rpm` on the key instead. |
 | `PAWGRAB_RATE_LIMIT_RPM` | `60` | Requests per minute sent to any one website. |
 
 ## Fetch safety
@@ -40,30 +40,36 @@ Pawgrab reads environment variables that start with `PAWGRAB_`. It also reads a 
 
 ## Redis and jobs
 
-Redis is needed for crawls, batches, schedules, sessions and idempotency keys. Plain scrapes work without it.
+Redis is needed for crawls, batches, agent jobs, schedules, monitors, sessions, browser profiles, managed API keys and idempotency keys. Plain scrapes work without it.
 
 | Variable | Default | Description |
 |---|---|---|
 | `PAWGRAB_REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL. |
 | `PAWGRAB_REDIS_OPERATION_TIMEOUT` | `5.0` | Seconds to wait for one Redis operation. |
 | `PAWGRAB_WORKER_MAX_JOBS` | `5` | Jobs one worker process runs at the same time. |
-| `PAWGRAB_WORKER_JOB_TIMEOUT` | `600` | Seconds a job may run. |
-| `PAWGRAB_MAX_CONCURRENCY` | `10` | Pages one worker process scrapes at the same time, over all its crawl and batch jobs. A single crawl never uses more than 3. |
+| `PAWGRAB_WORKER_JOB_TIMEOUT` | `600` | Seconds one run of a job may take. Crawls and batches that make progress continue in a new run. |
+| `PAWGRAB_MAX_JOB_DURATION` | `21600` | Seconds after which a crawl or batch ends, over all its runs, 60 to 72000. |
+| `PAWGRAB_MAX_JOB_RESULT_BYTES` | `104857600` | Bytes of results kept in Redis for one job (100 MiB), at least 1 MiB. A crawl ends there with `stop_reason: result_size`; a batch fails and keeps what it has. |
+| `PAWGRAB_CRAWL_MAX_PAGES` | `10000` | Largest `max_pages` of a crawl or schedule, 1 to 100000. |
+| `PAWGRAB_BATCH_MAX_URLS` | `10000` | Most URLs in one `/batch/scrape`, 1 to 100000. |
+| `PAWGRAB_MAX_CONCURRENCY` | `10` | Pages one worker process scrapes at the same time, over all its crawl and batch jobs. A single crawl uses 3 unless it sets `max_concurrency`. |
 | `PAWGRAB_MIN_CONCURRENCY` | `1` | Pages it still scrapes at the same time when memory is short. |
 | `PAWGRAB_MEMORY_THRESHOLD_PERCENT` | `85.0` | Memory use, of the machine or of the container's limit, above which the worker lowers that number step by step. It rises again 10 points below. |
 | `PAWGRAB_CHECKPOINT_INTERVAL` | `10` | Pages between crawl checkpoints, used to resume a crawl. |
 | `PAWGRAB_JOB_TTL_SECONDS` | `14400` | Seconds that jobs and their results are kept. |
 | `PAWGRAB_WEBHOOK_TIMEOUT` | `15` | Seconds to wait for a webhook receiver. |
-| `PAWGRAB_WEBHOOK_RETRIES` | `3` | Retries for a failed webhook. |
-| `PAWGRAB_WEBHOOK_SECRET` | empty | [Signs webhooks](api.md#webhooks) with HMAC-SHA256. Empty means unsigned. |
+| `PAWGRAB_WEBHOOK_RETRIES` | `3` | Quick retries for a failed [webhook](webhooks.md#delivery). |
+| `PAWGRAB_WEBHOOK_SECRET` | empty | [Signs webhooks](webhooks.md#signatures) with HMAC-SHA256. Empty means unsigned. The signing secret of each managed API key is derived from it. |
 | `PAWGRAB_SITEMAP_FETCH_TIMEOUT` | `15` | Seconds to wait for a sitemap. |
+| `PAWGRAB_MONITORS_MAX` | `500` | Most [monitors](monitors.md) that can exist at once, 1 to 10000. |
 
 ## Cache, monitoring and index
 
 | Variable | Default | Description |
 |---|---|---|
 | `PAWGRAB_CACHE_TTL` | `0` | Seconds a scrape result is reused. `0` turns the cache off; a request can set its own `cache_ttl`. |
-| `PAWGRAB_MONITOR_TTL` | `86400` | Seconds the previous version of a monitored page is kept for comparison. `0` keeps it forever. |
+| `PAWGRAB_BRAND_CACHE_TTL` | `604800` | Seconds that `/brand`, `/styleguide` and `/logo` answers are reused, at most an hour for those with warnings. `0` turns this cache off; a `/brand` or `/styleguide` request can set its own `cache_ttl`. |
+| `PAWGRAB_MONITOR_TTL` | `86400` | Seconds the previous version of a page is kept for the `monitor` option of `/scrape`. `0` keeps it forever. |
 | `PAWGRAB_INDEX_ENABLED` | `true` | Save scraped pages so that `/index/search` can find them. |
 | `PAWGRAB_INDEX_TTL` | `604800` | Seconds a page stays in the index. |
 | `PAWGRAB_INDEX_MAX_ENTRIES` | `10000` | Most pages kept in the index. |
@@ -81,8 +87,10 @@ Redis is needed for crawls, batches, schedules, sessions and idempotency keys. P
 | `PAWGRAB_BROWSER_SESSION_PROFILES` | `true` | Keep a persistent browser profile for each scraping session. |
 | `PAWGRAB_BROWSER_MAX_SESSIONS` | `50` | Session profiles kept open. The least recently used one is closed first, and any idle for 30 minutes is closed. |
 | `PAWGRAB_BROWSER_TRACE_ENABLED` | `false` | Record a Playwright trace for every browser fetch. |
-| `PAWGRAB_LIVE_SESSION_TTL` | `300` | Seconds an idle live `/interact` session stays open. |
-| `PAWGRAB_LIVE_SESSION_MAX` | `20` | Live sessions open at the same time. |
+| `PAWGRAB_LIVE_SESSION_TTL` | `300` | Seconds an idle [live page](interact.md) or [browser session](browser-sessions.md) stays open, 10 to 3600. A browser session can set its own `idle_ttl`. |
+| `PAWGRAB_LIVE_SESSION_MAX` | `20` | Live pages and browser sessions open at the same time in one process, 1 to 200. |
+| `PAWGRAB_LIVE_SESSION_MAX_LIFETIME` | `3600` | Seconds until any of them ends, however busy it is, 30 to 86400. |
+| `PAWGRAB_PROFILE_ENCRYPTION_KEY` | empty | Passphrase that [encrypts saved browser profiles](browser-sessions.md#encryption). Empty stores them in Redis as plain text. After a change, profiles saved under the old key cannot be read. |
 
 ## Anti-bot
 
@@ -127,10 +135,36 @@ Redis is needed for crawls, batches, schedules, sessions and idempotency keys. P
 | `PAWGRAB_SEARCH_INSTANT_ANSWERS` | `true` | Include instant answers in search results. |
 | `PAWGRAB_GOOGLE_SEARCH_API_KEY` | empty | Google Programmable Search key, for `google`. |
 | `PAWGRAB_GOOGLE_SEARCH_CX` | empty | Google Programmable Search engine ID, for `google`. |
+| `PAWGRAB_GITHUB_TOKEN` | empty | Raises GitHub's limit on searches per minute for `vertical: "developer"`. A token without scopes is enough. |
+| `PAWGRAB_OPENALEX_API_KEY` | empty | Raises OpenAlex's daily limit for paper search and `/papers`. |
+
+## Documents
+
+For [`/parse/file`](documents.md) and for scraped URLs that return a file.
+
+| Variable | Default | Description |
+|---|---|---|
+| `PAWGRAB_DOCUMENT_MAX_BYTES` | `52428800` | Largest file to convert (50 MiB). Uploads must also fit `PAWGRAB_MAX_REQUEST_BODY_BYTES`. |
+| `PAWGRAB_DOCUMENT_MAX_PAGES` | `1000` | Most pages, slides, sheets or chapters read, 1 to 10000. |
+| `PAWGRAB_DOCUMENT_TIMEOUT` | `60.0` | Seconds for one conversion, OCR included, 5 to 600. |
+| `PAWGRAB_DOCUMENT_CONCURRENCY` | `2` | Files converted at once, each in a process of its own, 1 to 32. |
+| `PAWGRAB_DOCUMENT_OCR_MAX_PAGES` | `20` | Most pages read by OCR in one document, 1 to 500. |
+| `PAWGRAB_DOCUMENT_OCR_LANGUAGES` | `eng` | Tesseract language codes joined with `+`, for example `eng+deu`. |
+
+`TESSDATA_PREFIX` is not a Pawgrab setting: it is the folder with Tesseract's `.traineddata` files, which [local OCR](documents.md#scans-and-images) needs. The Docker image sets it and has English.
+
+## Site data
+
+For [`/extract/site`](site-data.md#known-sites).
+
+| Variable | Default | Description |
+|---|---|---|
+| `PAWGRAB_API_USER_AGENT` | `Pawgrab/0.2 (self-hosted web scraping API)` | How this server names itself to public APIs. Add a contact address; the OpenStreetMap and crates.io policies ask for one. |
+| `PAWGRAB_NOMINATIM_URL` | `https://nominatim.openstreetmap.org` | Geocoding server for `openstreetmap_place`. Empty turns that parser off. A server on a private address also needs `PAWGRAB_ALLOW_PRIVATE_URLS`. |
 
 ## Language models
 
-Needed for `/agent`, the `llm` extraction strategy, and prompts in `/scrape/{id}/interact`.
+Needed for `/agent`, `/agent/jobs`, `/answer`, the `prompt` of `/crawl`, the `llm` extraction strategy, the `summary`, `question` and `highlights` options of `/scrape`, prompts for live pages and browser sessions, and monitors with an `extract` target or a `goal`. `/brand` uses one for the industry when it is configured, and [documents](documents.md#scans-and-images) can use one to read scans.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -138,6 +172,7 @@ Needed for `/agent`, the `llm` extraction strategy, and prompts in `/scrape/{id}
 | `PAWGRAB_LLM_FALLBACK_PROVIDER` | empty | Provider to use when the first one fails. |
 | `PAWGRAB_LLM_MAX_RETRIES` | `2` | Retries for a failed model call. |
 | `PAWGRAB_LLM_MAX_OUTPUT_TOKENS` | `4096` | Token limit for one model reply. |
+| `PAWGRAB_LLM_MAX_CHUNKS` | `20` | Most parts of a long page sent to the model, for `/batch/extract` and `extract` monitors, 1 to 200. |
 | `PAWGRAB_OPENAI_API_KEY` | empty | OpenAI key. |
 | `PAWGRAB_OPENAI_BASE_URL` | empty | OpenAI-compatible endpoint such as LM Studio or vLLM. Empty means api.openai.com. |
 | `PAWGRAB_OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model. |
@@ -151,7 +186,7 @@ Needed for `/agent`, the `llm` extraction strategy, and prompts in `/scrape/{id}
 | `PAWGRAB_AGENT_STEPS_LOW` | `3` | Most agent steps at low effort. |
 | `PAWGRAB_AGENT_STEPS_MEDIUM` | `8` | Most agent steps at medium effort. |
 | `PAWGRAB_AGENT_STEPS_HIGH` | `20` | Most agent steps at high effort. |
-| `PAWGRAB_AGENT_TOKEN_CAP` | `120000` | Token budget for one agent request. |
+| `PAWGRAB_AGENT_TOKEN_CAP` | `120000` | Estimated tokens of page text one agent run may read. A request can set a lower `max_tokens`. |
 
 ## Storage
 
@@ -173,7 +208,7 @@ Each successful result is saved as one JSON file with the content the API return
 | `scrape/` | Each scrape, also those made by `/search`. Results served from the cache are not saved again. |
 | `crawl/`, `batch/`, `batch_extract/` | Each URL of a job. The name starts with the job ID. |
 
-Not saved: scrapes that sent cookies, a session, page actions, a user name in the URL, or any header other than `Accept`, `Accept-Language`, `Referer` and `User-Agent`, because their pages may hold account data.
+Not saved: scrapes that sent cookies, a session, a browser profile, page actions, a user name in the URL, or any header other than `Accept`, `Accept-Language`, `Referer` and `User-Agent`, because their pages may hold account data. This check covers `scrape/` only. For jobs, crawls that use a browser profile are not saved, but pages of crawls whose `scrape_options` send cookies, a session or credential headers are, and so are all pages of batches.
 
 Saving happens in the background. If the storage fails or cannot keep up, results are skipped with a warning in the log and the scrape is not affected. Pawgrab never deletes saved files. The API and the worker each save their own results, so in containers mount the same volume into both.
 
@@ -212,11 +247,3 @@ class Plugin:
 | Variable | Default | Description |
 |---|---|---|
 | `PAWGRAB_MCP_API_URL` | `http://localhost:8000` | API address that `pawgrab mcp` talks to. |
-
-## Not used yet
-
-The server reads these options, but nothing acts on them at the moment.
-
-| Variable | Default | Description |
-|---|---|---|
-| `PAWGRAB_LLM_MAX_CHUNKS` | `20` | Most page chunks sent to the model for one extraction. |

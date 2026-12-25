@@ -19,9 +19,9 @@
     {
       "id": "monitor-webhook",
       "title": "Monitor a page and webhook on change",
-      "description": "Scrape with change tracking on a timer and call a webhook when the content changed.",
+      "description": "Watch a page on a schedule and call a webhook when its content changed.",
       "file": "monitor-webhook.md",
-      "endpoints": ["/scrape"]
+      "endpoints": ["/monitors"]
     }
   ]
 }

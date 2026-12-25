@@ -31,7 +31,19 @@ hide:
 
     ---
 
-    BFS/DFS/BestFirst strategies with depth and page limits via Redis job queue
+    BFS/DFS/BestFirst strategies with [page, depth, path and duplicate rules](crawling.md) via Redis job queue
+
+-   **Documents**
+
+    ---
+
+    [PDF, Office, EPUB, email and images](documents.md) by URL or upload, with OCR for scans
+
+-   **Browser Sessions**
+
+    ---
+
+    [Pages that stay open](browser-sessions.md) between requests, and profiles that keep a login
 
 -   **AI Extraction**
 
@@ -39,11 +51,35 @@ hide:
 
     Structured data via a language model, CSS selectors, XPath, or regex
 
--   **Smart JS Detection**
+-   **Page Data Without a Model**
 
     ---
 
-    curl_cffi first, automatic Patchright fallback for JS-heavy pages
+    Links, images, contacts, metadata and your own fields by CSS selector, products from shops that publish structured data, and 20 [known sites](site-data.md)
+
+-   **Search and Answers**
+
+    ---
+
+    Web, news, papers, developer sources and government sites, and [answers with checked citations](search.md)
+
+-   **Brand and Style Guide**
+
+    ---
+
+    [Logos, colors, fonts and contact details](brand.md) of a company from its website
+
+-   **Monitors**
+
+    ---
+
+    [Scheduled checks](monitors.md) of pages, sitemaps, extracted fields and searches, with signed webhooks
+
+-   **JavaScript Detection**
+
+    ---
+
+    Plain HTTP first, a browser only for pages that need JavaScript
 
 -   **Anti-Bot Evasion**
 
@@ -51,11 +87,17 @@ hide:
 
     TLS fingerprint impersonation and stealth browser profiles
 
+-   **API Keys and Activity**
+
+    ---
+
+    [A key per client](access.md) with scopes, limits and allowed domains, and a log of its requests
+
 -   **Operations**
 
     ---
 
-    Unified error responses, API rate limiting, request ID correlation, response timing, SSE heartbeats, idempotency keys, proxy rotation, robots.txt compliance, Docker Compose deployment
+    Unified error responses, API rate limiting, request ID correlation, response timing, SSE heartbeats, idempotency keys, [signed webhooks](webhooks.md), proxy rotation, robots.txt compliance, Docker Compose deployment
 
 </div>
 
@@ -105,17 +147,35 @@ patchright install chromium
 | Endpoint | Method | Description |
 |----------|--------|-------------|
 | `/scrape` | POST | Scrape a single URL |
+| `/r/{url}` | GET | Read a page with a plain GET |
+| `/parse/file` | POST | Convert an uploaded document |
 | `/crawl` | POST | Async site crawl (returns job ID) |
 | `/crawl/{job_id}` | GET | Poll crawl status with pagination |
-| `/crawl/{job_id}/stream` | GET | Real-time SSE stream with heartbeats |
+| `/crawl/{job_id}/stream` | GET | SSE stream of the results |
 | `/agent` | POST | Structured data extraction from a goal |
+| `/agent/jobs` | POST/GET | Run the agent in the background, with a trace |
 | `/batch/extract` | POST | Structured data extraction from many URLs |
 | `/batch/scrape` | POST | Batch scrape multiple URLs |
 | `/batch/{job_id}` | GET | Poll batch status with pagination |
-| `/search` | POST | Search the web and scrape results (parallel) |
+| `/search` | POST | Search the web, news, papers, developer sources or government sites and scrape results (parallel) |
+| `/s/{query}` | GET | Search with a plain GET |
+| `/answer` | POST | Answer a question with checked citations |
+| `/papers` | GET | Look up a research paper or search inside it |
+| `/product` | POST | Product fields of a shop page |
+| `/extract/site` | POST | Structured fields of a known public page |
+| `/brand` | POST | Logos, colors, fonts and contacts of a brand |
+| `/styleguide` | POST | Typography, colors and components of a page |
+| `/logo/{domain}` | GET | Best logo of a site as an image |
+| `/monitors` | POST/GET | Watch pages, sitemaps, fields and searches |
+| `/browser/sessions` | POST/GET | Keep a browser page open and drive it |
+| `/browser/profiles` | GET | Saved cookies and local storage |
 | `/map` | POST | Discover URLs from sitemap |
 | `/proxy/pool` | POST/GET | Manage proxy pool |
 | `/index/search` | POST | Search pages already scraped |
+| `/keys` | POST/GET | API keys with scopes and limits |
+| `/activity` | GET | Latest requests |
+| `/queue/status` | GET | Waiting and running jobs |
+| `/webhooks/deliveries` | GET | Webhook delivery log |
 | `/health` | GET | Health check (API, Redis, browser pool, memory) |
 | `/status` | GET | Service info and version |
 

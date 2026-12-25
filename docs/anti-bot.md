@@ -1,6 +1,6 @@
 # Anti-bot evasion
 
-How Pawgrab fetches pages that try to block automated clients, and how to measure it yourself.
+How Pawgrab fetches pages that try to block automated clients, and how to measure it.
 
 ## The stack
 
@@ -20,10 +20,13 @@ Pawgrab goes only as far down this list as a page requires:
    per-character typing.
 5. **Escalation ladder**: plain TLS fetch, then a different browser family after a
    challenge, then a headless browser, then an optional external CAPTCHA solver.
+   Challenges of Cloudflare, reCAPTCHA, hCaptcha, Turnstile, AWS WAF, Akamai, Imperva,
+   DataDome, PerimeterX and Sucuri are detected. The browser can also go through a
+   rotating proxy when an address is blocked.
 
 ## Reproducible benchmark
 
-`benchmarks/stealth.py` drives the exact fetch path the API uses against public
+`benchmarks/stealth.py` runs the fetch path of the API against public
 detection endpoints and scores the result. The scoring is unit tested offline
 (`tests/test_benchmark.py`); the live run needs network access.
 

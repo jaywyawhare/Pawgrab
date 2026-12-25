@@ -1,31 +1,54 @@
 # Pawgrab
 
-> Web scraping API. Returns clean Markdown, HTML, text, or structured JSON from any URL. Self-hosted, with TLS fingerprint impersonation, coherent browser fingerprints, human-like input, proxy escalation and challenge solving.
+> Web scraping API. Returns clean Markdown, HTML, text, or structured JSON from any URL. Self-hosted, with TLS fingerprint impersonation, a stealth browser, proxies and optional challenge solving.
 
 ## Docs
 
 - [Quickstart](quickstart.md): Install, configure, and first scrape
 - [API reference](api.md): All endpoints with request/response schemas
 - [Scraping](scraping.md): Formats, selectors, actions, JS rendering
-- [Crawling](crawling.md): Async crawling, jobs, pagination
+- [Crawling](crawling.md): Async crawling, batches, jobs, pagination, resume
+- [Documents](documents.md): PDF, Office, EPUB, email and image files, OCR
 - [Extraction](extraction.md): CSS/XPath/regex/LLM structured extraction
+- [Search and answers](search.md): Search verticals, highlights, cited answers, papers
+- [Product and site data](site-data.md): Shop products and known public pages as fields
+- [Brand and style guide](brand.md): Logos, colors, fonts, contacts and page design
+- [Monitors](monitors.md): Scheduled change checks and webhooks
+- [Agent](agent.md): Goal-driven extraction, background jobs with a trace
+- [Browser sessions](browser-sessions.md): Pages that stay open, saved login profiles
+- [Webhooks](webhooks.md): Payloads, signatures, retries, delivery log
+- [API keys and activity](access.md): Scopes, limits, allowed domains, activity log, queue status
 - [Configuration](configuration.md): Every environment variable
 - [Deployment](deployment.md): Docker Compose (API + worker + Redis)
-- [CLI](cli.md): pawgrab scrape / agent / serve / mcp / init / doctor
+- [CLI](cli.md): pawgrab scrape / search / answer / brand / monitors / agent / serve / mcp and more
+- [MCP server](mcp.md): Tools for AI clients
 - [Architecture](architecture.md): Engine internals
 
 ## Endpoints
 
-- POST /scrape: Scrape one URL; formats markdown/html/text/json/csv/xml; options for actions, screenshots, sessions, LLM summary/question/highlights
+- POST /scrape: Scrape one URL; formats markdown/html/text/json/csv/xml; options for actions, screenshots, sessions, LLM summary/question/highlights, and page data (links, images, image_dimensions, emails, phone_numbers, page_metadata, parse_rules, raw_html, raw_base64)
 - POST /scrape/live + /scrape/{id}/interact: Keep a page open and drive it with code actions or an AI prompt; /scrape/{id}/live.png is the live view
+- GET /r/{url}: Read one page; options such as _format and _selector as query parameters; markdown by default, JSON with Accept: application/json
+- POST /browser/sessions: Keep a browser page open between requests (run actions or an AI prompt, take screenshots); GET/PUT/DELETE /browser/profiles/{name} for saved cookies and local storage
+- POST /parse/file: Convert an uploaded document (PDF, Office, EPUB, email, images); GET /parse/formats lists what this server reads
 - POST /parse: Convert raw HTML through the same extraction pipeline without fetching
-- POST /crawl: Async site crawl (202 + job polling at GET /crawl/{job_id})
+- POST /crawl: Async site crawl (202 + job polling at GET /crawl/{job_id}); include/exclude paths, sitemap mode, duplicate rules, any /scrape option per page in scrape_options; resume_job_id continues a crawl; GET /crawl/{job_id}/download returns the results as NDJSON
 - POST /agent: Multi-step extraction; prompt + optional seed urls + JSON schema + effort (low/medium/high)
-- POST /search: Web search + parallel scraping of results; include_domains/exclude_domains scoping; prefer_index to answer from cache
+- POST /agent/jobs: The same agent in the background; poll GET /agent/jobs/{job_id}, follow /agent/jobs/{job_id}/events, read steps at /agent/jobs/{job_id}/trace
+- POST /search: Web search + parallel scraping of results; include_domains/exclude_domains scoping; vertical web/news/papers/developer/government; queries for up to 4 more queries; highlights for matching passages without an LLM; prefer_index to answer from cache
+- GET /s/{query}: Search with a plain GET
+- POST /answer: Researched answer with checked citations and optional JSON schema; needs an LLM
+- GET /papers + /papers/related: Look up a paper by arXiv, DOI, PubMed or OpenAlex ID, search inside it, find related ones
+- POST /product: Product fields of a shop page from its structured data (no LLM)
+- POST /extract/site: Known public pages (packages, apps, questions, posts) as fields; GET /extract/sites lists the parsers
+- POST /brand + /styleguide, GET /logo/{domain}: Brand identity, page design and logo image from a website
+- POST /monitors: Watch a page, sitemap, extracted fields or search on a schedule; runs and changes under /monitors/{monitor_id}
 - POST /map: Discover URLs of a site; search ranks them by relevance
 - POST /index/search: Search the content index of already-scraped pages (no live fetch)
-- POST /batch/scrape: Batch scrape job for up to 100 URLs (poll GET /batch/{job_id})
-- POST /batch/extract: Batch structured extraction with an LLM, CSS, XPath or regex
+- POST /batch/scrape: Batch scrape job for up to 10,000 URLs by default (poll GET /batch/{job_id})
+- POST /batch/extract: Batch structured extraction of up to 100 URLs with an LLM, CSS, XPath or regex
+- POST /keys: Create an API key with scopes, limits and allowed domains (admin key only); GET /activity lists the latest requests, GET /queue/status the waiting jobs
+- GET /webhooks/deliveries: Webhook delivery log; POST /webhooks/test sends a signed test event
 - GET /health: Component health (ok/degraded; unhealthy is a 503)
 
 ## Optional

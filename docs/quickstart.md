@@ -25,23 +25,19 @@ pawgrab serve
 
 ## Option 2: Docker Compose
 
-Includes the Redis and worker that crawls and batches need:
-
 ```bash
-# Clone and configure
 git clone https://github.com/jaywyawhare/Pawgrab.git
 cd Pawgrab
 cp .env.example .env
 # Edit .env and set PAWGRAB_API_KEY; the API does not start without it
 
-# Start everything
 docker compose up
 ```
 
 This starts three services:
 - **API server** on port 8000
-- **ARQ worker** for async crawl/batch jobs
-- **Redis** for job queue, cache, and idempotency
+- **ARQ worker** for crawls, batches, agent jobs and monitors
+- **Redis** for the job queue, cache and idempotency
 
 ## Option 3: Manual Setup
 
@@ -89,7 +85,7 @@ print(data["markdown"])
 
 ## Your First Crawl
 
-Crawl an entire site asynchronously:
+Crawl a site in the background:
 
 ```bash
 # Start a crawl job
@@ -110,7 +106,7 @@ curl http://localhost:8000/crawl/a1b2c3d4e5f6
 
 ## Your First Extraction
 
-Extract structured data with a language model:
+This needs a language model, for example `PAWGRAB_OPENAI_API_KEY` in your `.env` file:
 
 ```bash
 curl -X POST http://localhost:8000/agent \
@@ -121,12 +117,16 @@ curl -X POST http://localhost:8000/agent \
   }'
 ```
 
-> **Note:** This needs a language model, for example `PAWGRAB_OPENAI_API_KEY` in your `.env` file.
-
 ## Next Steps
 
 - [Scraping Guide](scraping.md): Formats, filters, captures and page actions
 - [Crawling Guide](crawling.md): Strategies, polling, webhooks and recovery
+- [Documents](documents.md): PDF, Office and other files, by URL or upload
 - [Extraction Guide](extraction.md): Structured data with or without a language model
+- [Search and answers](search.md): Search verticals, cited answers and papers
+- [Product and site data](site-data.md): Shops and known sites as fields
+- [Monitors](monitors.md): Scheduled change checks
+- [Browser sessions](browser-sessions.md): Pages that stay open, and saved logins
+- [API keys and activity](access.md): A key with its own limits for each client
 - [API Reference](api.md): Every endpoint
 - [Configuration](configuration.md): Every environment variable

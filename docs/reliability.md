@@ -10,17 +10,16 @@ Pawgrab tries the cheapest fetch tier first and escalates only when a page resis
 3. **proxy browser**: the stealth browser routed through a rotating proxy, for
    pages that block the datacenter IP.
 
-Each tier is counted in metrics (`pawgrab_fetch_tier_curl|browser|proxy`), so you can
-see how often escalation happens and where latency comes from (`/metrics` for the
-Prometheus text, or the `fetch_tiers` block in `/metrics.json`). Fetches made by
-workers are included.
+Each tier is counted in metrics (`pawgrab_fetch_tier_curl|browser|proxy`), workers
+included: see `/metrics` (Prometheus text) or `fetch_tiers` in `/metrics.json`.
 
 ## Jobs that lose their worker
 
 A worker renews a heartbeat in Redis every 10 seconds for each job it runs. A job
 without one for a minute has lost its worker. The queue tries a job up to five times;
-after the last try it is reported as `failed`, and a crawl can be resumed. See
-[Crash recovery](crawling.md#crash-recovery).
+after the last try it is reported as `failed`, and a crawl can be resumed. A crawl or batch
+that needs more time than one run continues in another. See
+[Speed and limits](crawling.md#speed-and-limits) and [Crash recovery](crawling.md#crash-recovery).
 
 ## Memory
 
@@ -30,8 +29,7 @@ to `PAWGRAB_MIN_CONCURRENCY`. Pages already in progress are finished.
 
 ## Measuring coverage and latency
 
-The benchmark runner reports coverage and
-P50/P95 latency over a URL list, broken down by tier:
+This reports coverage and P50/P95 latency over a URL list, by tier:
 
 ```bash
 python -m benchmarks.coverage urls.txt
@@ -47,4 +45,4 @@ python -m benchmarks.coverage urls.txt
 }
 ```
 
-Both depend heavily on your proxies and the sites you target.
+Both depend on your proxies and the sites.

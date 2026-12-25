@@ -24,18 +24,32 @@
 
 **Scraping**
 - Single URL scraping with multiple output formats
-- Async site crawling (breadth-first, depth-first or best-first, with depth and page limits)
-- Agent (`/agent`): searches and opens pages until it satisfies a prompt and JSON schema, within an `effort` budget
+- Async site crawling (breadth-first, depth-first or best-first) with depth, page, path and duplicate rules, resume, and any scrape option per page ([docs](docs/crawling.md))
+- Documents (`/parse/file` or any URL): PDF, Office, OpenDocument, EPUB, email and images, with OCR ([docs](docs/documents.md))
+- Agent (`/agent`): searches and opens pages until it satisfies a prompt and JSON schema, within an `effort` budget; `/agent/jobs` runs it in the background with a live trace ([docs](docs/agent.md#jobs))
+- Page outputs on `/scrape` and `/parse`: links, images, emails, phone numbers, metadata and your own fields by CSS selector ([docs](docs/scraping.md#page-outputs))
+- Read a page or search with a plain GET: `/r/{url}` and `/s/{query}`
 - Live sessions (`/scrape/{id}/interact`): keep a page open and drive it with code actions or an AI prompt, with a live view
 - Content index (`/index/search`): search already-scraped pages, ranked, without a live fetch
 - Site map (`/map`): lists a site's URLs, ranked against an optional `search` query
+- Monitors (`/monitors`): scheduled checks of pages, sitemaps, extracted fields and searches, with signed webhooks ([docs](docs/monitors.md))
+
+**Search and structured data**
+- Search (`/search`): web, news, papers, developer sources and government sites, with matching passages ([docs](docs/search.md))
+- Answers (`/answer`): researched answers with citations checked against the page; needs an LLM key
+- Product data (`/product`) and 20 parsers for known sites (`/extract/site`), without an LLM ([docs](docs/site-data.md))
+- Brand identity (`/brand`), page design (`/styleguide`) and logo images (`/logo/{domain}`) ([docs](docs/brand.md))
 
 **Browser**
-- Automatic JS detection: curl_cffi first, Patchright fallback for JS-heavy pages
+- JavaScript detection: curl_cffi first, Patchright for pages that need it
 - Anti-bot evasion: TLS fingerprint impersonation, stealth browser profiles ([reproducible benchmark](docs/anti-bot.md))
+- Browser sessions (`/browser/sessions`) and saved login profiles, optionally encrypted ([docs](docs/browser-sessions.md))
+- Screenshots and PDFs with size, device, clip and paper options, plus captured network responses ([docs](docs/scraping.md))
 - Proxy rotation with health checking
 
 **Production**
+- API keys with scopes, request limits and allowed domains, and an activity log ([docs](docs/access.md))
+- Signed webhooks with retries and a delivery log ([docs](docs/webhooks.md))
 - Per-domain and API-level rate limiting
 - Robots.txt compliance
 - Unified error responses with machine-readable error codes
@@ -45,7 +59,7 @@
 - Docker Compose deployment (API + worker + Redis)
 
 **AI / agents**
-- MCP server (`pawgrab mcp`) exposing scrape, crawl, agent, search, map, index, and parse as tools ([docs/mcp.md](docs/mcp.md))
+- MCP server (`pawgrab mcp`) exposing scrape, crawl, agent, search, answer, brand, product, monitors and more as tools ([docs/mcp.md](docs/mcp.md))
 - `pawgrab init` creates `.env` and prints an MCP client config
 - Skills catalog ([skills/](skills/)) and n8n/Zapier integrations ([integrations/](integrations/))
 - Python and TypeScript SDKs, plus an OpenAPI schema for other languages ([sdk/](sdk/))
@@ -54,7 +68,7 @@
 
 End-to-end scraping, median of 5 runs, [books.toscrape.com](https://books.toscrape.com/), lower is better.
 
-> Pawgrab extracts the main content via Readability, while raw BS4/lxml return all page text (nav, footer, ads). Pawgrab also applies TLS fingerprint impersonation and anti-bot evasion.
+Pawgrab extracts the main content, while raw BS4/lxml return all page text (nav, footer, ads).
 
 <p align="center">
   <img src="assets/bench.svg" alt="Benchmark" width="700">
@@ -164,7 +178,7 @@ curl -X POST http://localhost:8000/index/search \
 
 ### POST /parse
 
-Run raw HTML through the same extraction pipeline without fetching.
+Extract from raw HTML without fetching.
 
 ```bash
 curl -X POST http://localhost:8000/parse \
@@ -192,7 +206,7 @@ curl http://localhost:8000/health
 
 ### Error Responses
 
-All errors return a consistent JSON shape:
+All errors have this JSON shape:
 
 ```json
 {
@@ -204,7 +218,7 @@ All errors return a consistent JSON shape:
 }
 ```
 
-Error codes: `validation_error`, `invalid_api_key`, `rate_limited`, `robots_blocked`, `resource_not_found`, `timeout`, `fetch_failed`, `browser_unavailable`, `queue_unavailable`, `llm_unavailable`, `extraction_failed`, `search_failed`, `agent_failed`, `index_unavailable`, `session_expired`, `internal_error`.
+Error codes: `validation_error`, `invalid_api_key`, `rate_limited`, `robots_blocked`, `resource_not_found`, `timeout`, `fetch_failed`, `browser_unavailable`, `queue_unavailable`, `llm_unavailable`, `extraction_failed`, `search_failed`, `agent_failed`, `index_unavailable`, `session_expired`, `unsupported_document`, `document_unreadable`, `profile_busy`, `profile_unreadable`, `insufficient_scope`, `domain_not_allowed`, `internal_error`.
 
 ### Response Headers
 

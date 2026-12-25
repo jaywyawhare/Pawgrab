@@ -21,15 +21,17 @@ This starts three services:
 - **Auto-restart:** `unless-stopped`
 
 ### ARQ Worker
-- **Purpose:** Processes async crawl and batch jobs
+- **Purpose:** Processes async crawl, batch and [agent jobs](agent.md#jobs), schedules, [monitors](monitors.md) and later [webhook](webhooks.md) retries
 - **Memory limit:** 2GB
 - **Max concurrent jobs:** 5 (configurable)
-- **Job timeout:** 600s (configurable)
+- **Job timeout:** 600s per run (configurable); longer crawls and batches continue in another run
+
+The image can read every [document format](documents.md#formats) and has Tesseract data for English. For other languages, add the matching `tesseract-ocr-*` package to the Dockerfile and set `PAWGRAB_DOCUMENT_OCR_LANGUAGES`.
 
 ### Redis
-- **Purpose:** Job queue, idempotency cache, crawl checkpoints
+- **Purpose:** Job queue, job results, idempotency cache, crawl checkpoints, API keys, browser profiles
 - **Memory limit:** 256MB
-- **When full:** drops expiring data only (`volatile-lru`), never schedules or the queue
+- **When full:** drops expiring data only (`volatile-lru`), never schedules, monitors, API keys, browser profiles or the queue
 - **Not reachable from outside** the Compose network
 - **Health check:** Built-in
 
@@ -37,14 +39,14 @@ This starts three services:
 
 ### Requirements
 - Python 3.11+
-- Redis (for crawl/batch/idempotency)
+- Redis (for jobs, monitors, API keys, browser profiles and idempotency)
 - Chromium browser (for JS rendering)
 
 ### Setup
 
 ```bash
 # Install
-pip install pawgrab
+pip install "pawgrab[documents]"
 patchright install chromium
 
 # Start Redis
@@ -84,7 +86,7 @@ server {
     }
 
     # SSE streaming support
-    location ~ ^/crawl/.*/stream$ {
+    location ~ ^/(crawl/.*/stream|agent/jobs/.*/events)$ {
         proxy_pass http://pawgrab;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -112,9 +114,14 @@ PAWGRAB_BROWSER_POOL_SIZE=5
 
 # Signs webhook requests
 PAWGRAB_WEBHOOK_SECRET=another-secret
+
+# Encrypts saved browser profiles in Redis
+PAWGRAB_PROFILE_ENCRYPTION_KEY=a-long-passphrase
 ```
 
 See [Configuration](configuration.md) for every option.
+
+Give each client [its own API key](access.md) instead of sharing `PAWGRAB_API_KEY`, which is the admin key.
 
 ## Health Monitoring
 
@@ -141,13 +148,15 @@ curl http://localhost:8000/health
 |---|---|---|
 | `ok` | 200 | All checks pass |
 | `degraded` | 200 | Scraping works, but something is missing, such as the browser |
-| `unhealthy` | 503 | The Redis in `PAWGRAB_REDIS_URL` cannot be reached, so crawls, batches and schedules fail |
+| `unhealthy` | 503 | The Redis in `PAWGRAB_REDIS_URL` cannot be reached, so crawls, batches, schedules and monitors fail |
 
 Redis is optional. Without `PAWGRAB_REDIS_URL`, plain scrapes work and a missing Redis only makes the status `degraded`.
 The `.env` file made by `pawgrab init` may set it; remove the line if you do not run Redis.
 
 Use `/health` to alert or to choose where a load balancer sends traffic. To decide whether to restart a container, use `/status`,
 as the Compose file does: it answers 200 whenever the API runs. Neither needs the API key.
+
+`GET /queue/status` tells whether a worker is running and how many jobs wait, and `GET /activity` lists the latest requests. Both need the key; see [API keys and activity](access.md#queue-status).
 
 ## Dashboard
 
@@ -157,7 +166,7 @@ Open `/dashboard` in a browser. The page itself needs no key and holds no data. 
 ## Scaling
 
 ### Horizontal Scaling
-- Run multiple API instances behind a load balancer. Rate limits, usage numbers and [live sessions](interact.md) belong to one process, so send a client's live-session requests to the same instance
+- Run multiple API instances behind a load balancer. Rate and concurrency limits, usage numbers, [live pages](interact.md) and [browser sessions](browser-sessions.md) belong to one process, so send a client's session requests to the same instance
 - Run multiple workers for higher crawl throughput
 - All instances share the same Redis for job coordination
 

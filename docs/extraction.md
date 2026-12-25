@@ -5,6 +5,8 @@ Pawgrab can turn pages into structured data in two ways:
 - **[`/agent`](agent.md)** takes a goal in plain language and an optional JSON schema. It can search and open several pages. It needs a language model.
 - **`/batch/extract`** runs the same extraction on up to 100 known URLs. It supports a language model, CSS selectors, XPath and regular expressions. It needs Redis and a running worker.
 
+Three options need neither a language model nor a job: [`parse_rules`](scraping.md#custom-fields) on `/scrape` reads your own fields with CSS selectors, [`/product`](site-data.md#product) reads shop pages, and [`/extract/site`](site-data.md#known-sites) reads known sites.
+
 To ask about one page while scraping it, use the `summary`, `question` and `highlights` options of [`/scrape`](scraping.md).
 
 ## One goal, any pages

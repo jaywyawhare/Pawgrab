@@ -6,7 +6,8 @@ relevance, without a live fetch.
 ## How it fills
 
 Every successful `/scrape`, `/crawl` page and `/agent` fetch is saved. Pages whose content
-hash has not changed are skipped.
+hash has not changed are skipped. Pages fetched with cookies, a session, a browser profile, page
+actions or headers other than plain ones such as `Accept-Language` are never saved.
 
 ## Endpoints
 

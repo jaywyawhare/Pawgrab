@@ -3,6 +3,8 @@
 Keep a scraped page open and drive it with code actions or an AI prompt, then read
 its content or a live screenshot.
 
+To start without a URL, open several pages in turn, choose how long a session lives or save its login, use [browser sessions](browser-sessions.md) instead.
+
 ## Endpoints
 
 | Method | Path | Purpose |
@@ -41,11 +43,14 @@ curl -X POST http://localhost:8000/scrape/ab12/interact \
   -d '{"mode": "ai", "prompt": "accept the cookie banner and open the pricing tab"}'
 ```
 
-The LLM turns the prompt into page actions, runs them, and returns the refreshed
-content plus the `planned_actions`.
+The LLM turns the prompt into page actions. The response has the new content and the
+`planned_actions`.
 
 ## Limitation
 
 A live page belongs to the API process that opened it. With several API processes, send
-follow-up requests to the same one (sticky sessions). Idle sessions are closed after `PAWGRAB_LIVE_SESSION_TTL` seconds (default 300); capacity is
-`PAWGRAB_LIVE_SESSION_MAX` (default 20).
+follow-up requests to the same one (sticky sessions). Idle sessions are closed after `PAWGRAB_LIVE_SESSION_TTL` seconds (default 300), and any
+session after `PAWGRAB_LIVE_SESSION_MAX_LIFETIME` (default 3600). At most `PAWGRAB_LIVE_SESSION_MAX`
+(default 20) can be open at once, together with [browser sessions](browser-sessions.md); one more gets `503`.
+
+A page that ends up on a private address is closed and the request gets `400`.
