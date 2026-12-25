@@ -183,8 +183,8 @@ a:hover { color: var(--accent-hover); }
 
 .badge-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
 
-.badge-ok, .badge-completed, .badge-healthy { background: rgba(34,197,94,0.1); color: var(--green); border: 1px solid rgba(34,197,94,0.2); }
-.badge-ok .badge-dot, .badge-completed .badge-dot, .badge-healthy .badge-dot { background: var(--green); }
+.badge-ok, .badge-active, .badge-completed, .badge-healthy { background: rgba(34,197,94,0.1); color: var(--green); border: 1px solid rgba(34,197,94,0.2); }
+.badge-ok .badge-dot, .badge-active .badge-dot, .badge-completed .badge-dot, .badge-healthy .badge-dot { background: var(--green); }
 
 .badge-degraded, .badge-in_progress, .badge-running, .badge-queued { background: rgba(245,158,11,0.1); color: var(--amber); border: 1px solid rgba(245,158,11,0.2); }
 .badge-degraded .badge-dot, .badge-in_progress .badge-dot, .badge-running .badge-dot, .badge-queued .badge-dot { background: var(--amber); }
@@ -255,7 +255,7 @@ a:hover { color: var(--accent-hover); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-primary { background: var(--accent); color: var(--bg); border-color: transparent; }
 .btn-primary:hover { background: var(--accent-hover); color: var(--bg); }
-.btn-sm { padding: 0.3rem 0.65rem; font-size: 0.75rem; }
+.btn-sm { padding: 0.3rem 0.65rem; font-size: 0.75rem; white-space: nowrap; }
 
 .table-wrap {
   border: 1px solid var(--border);
@@ -457,13 +457,41 @@ tbody tr:hover { background: var(--bg-subtle); }
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/></svg>
         Scrape
       </button>
+      <button class="nav-link" data-page="files">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+        Files
+      </button>
       <button class="nav-link" data-page="crawl">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
         Crawl
       </button>
+      <button class="nav-link" data-page="agent">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        Agent
+      </button>
       <button class="nav-link" data-page="jobs">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M3 9h6"/><path d="M3 15h6"/></svg>
         Jobs
+      </button>
+      <button class="nav-link" data-page="monitors">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        Monitors
+      </button>
+      <button class="nav-link" data-page="browsers">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/></svg>
+        Browsers
+      </button>
+      <button class="nav-link" data-page="keys">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="5"/><path d="M12 11l9-9"/><path d="M17 6l3 3"/></svg>
+        API Keys
+      </button>
+      <button class="nav-link" data-page="activity">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h10"/></svg>
+        Activity
+      </button>
+      <button class="nav-link" data-page="webhooks">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg>
+        Webhooks
       </button>
       <button class="nav-link" data-page="proxies">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
@@ -482,6 +510,8 @@ tbody tr:hover { background: var(--bg-subtle); }
 <script>
 localStorage.removeItem('pawgrab_api_key');
 
+const byId = (id) => document.getElementById(id);
+
 function getSettings() {
   return {
     url: localStorage.getItem('pawgrab_api_url') || (location.protocol.startsWith('http') ? location.origin : 'http://localhost:8000'),
@@ -495,30 +525,43 @@ function apiHeaders(key = getSettings().key) {
   return h;
 }
 
-async function api(method, path, body) {
-  const { url } = getSettings();
-  const res = await fetch(url + path, {
-    method,
-    headers: apiHeaders(),
-    body: body ? JSON.stringify(body) : undefined
-  });
+async function request(method, path, body) {
+  const headers = apiHeaders();
+  const form = body instanceof FormData;
+  if (form) delete headers['Content-Type'];
+  const res = await fetch(getSettings().url + path, { method, headers, body: form ? body : body && JSON.stringify(body) });
   if (res.status === 401) throw new Error('API key missing or wrong. Enter it in Settings.');
-  return res.json();
+  return res;
 }
 
-const STYLED_STATUSES = ['ok','completed','healthy','degraded','in_progress','running','queued','unhealthy','failed','error'];
+const api = async (method, path, body) => (await request(method, path, body)).json();
+
+async function expect(method, path, body) {
+  const res = await request(method, path, body);
+  if (!res.ok) throw new Error(errorText(await res.json().catch(() => ({ error: 'HTTP ' + res.status }))));
+  return res;
+}
+
+const call = async (method, path, body) => (await expect(method, path, body)).json();
+
+const FORMATS = ['markdown', 'html', 'text', 'json', 'csv', 'xml'];
+const ENDED = ['completed', 'failed', 'cancelled'];
+const STYLED_STATUSES = ['ok','active','completed','healthy','degraded','in_progress','running','queued','unhealthy','failed','error'];
+const STATUS_STYLES = { delivered: 'ok', pending: 'queued', retrying: 'running' };
 function badge(status) {
-  const cls = STYLED_STATUSES.includes(status) ? status : 'unknown';
+  const cls = STATUS_STYLES[status] || (STYLED_STATUSES.includes(status) ? status : 'unknown');
   return `<span class="badge badge-${cls}"><span class="badge-dot"></span>${escHtml(status)}</span>`;
 }
 
 function jsonBlock(data, label = 'JSON') {
   const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
   const id = 'code-' + Math.random().toString(36).slice(2, 8);
-  return `<div class="code-wrap"><div class="code-header"><span class="code-label">${escHtml(label)}</span><button class="code-copy" onclick="navigator.clipboard.writeText(document.getElementById('${id}').textContent);this.textContent='Copied';setTimeout(()=>this.textContent='Copy',1500)">Copy</button></div><pre class="code-body" id="${id}">${escHtml(text)}</pre></div>`;
+  return `<div class="code-wrap"><div class="code-header"><span class="code-label">${escHtml(label)}</span><button class="code-copy" onclick="navigator.clipboard.writeText(byId('${id}').textContent);this.textContent='Copied';setTimeout(()=>this.textContent='Copy',1500)">Copy</button></div><pre class="code-body" id="${id}">${escHtml(text)}</pre></div>`;
 }
 
 function escHtml(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
+
+const errorText = (body) => [body.error, body.details].filter(Boolean).join(': ');
 
 const errorBox = (message) => `<div class="error-box">${escHtml(message)}</div>`;
 
@@ -534,7 +577,115 @@ const saveTrackedJobs = (jobs) => localStorage.setItem('pawgrab_tracked_jobs', J
 
 const trackJob = (id, type, url) => saveTrackedJobs([{ id, type, url, created: new Date().toISOString() }, ...trackedJobs()].slice(0, 50));
 
-const getJob = (id, type, limit) => api('GET', `${type === 'batch' ? '/batch/' : '/crawl/'}${encodeURIComponent(id)}?page=1&limit=${limit}`);
+const JOB_PATHS = { crawl: '/crawl/', batch: '/batch/', agent: '/agent/jobs/' };
+
+const jobPath = (id, type) => JOB_PATHS[type] + encodeURIComponent(id);
+
+const getJob = (id, type, limit) => call('GET', `${jobPath(id, type)}?page=1&limit=${limit}`);
+
+const jobErrors = (id, type) => call('GET', `${jobPath(id, type)}/errors?limit=100`);
+
+const localTime = (seconds) => seconds ? new Date(seconds * 1000).toLocaleString() : '-';
+
+const timeHtml = (seconds) => `<span class="mono" style="font-size:0.7rem">${localTime(seconds)}</span>`;
+
+const field = (label, control) => `<label class="field" style="display:block"><span class="field-label">${label}</span>${control}</label>`;
+
+const checkbox = (name, label, value = 'true', checked = false) => `<label class="checkbox-label"><input type="checkbox" name="${name}" value="${escHtml(value)}"${checked ? ' checked' : ''}> ${escHtml(label)}</label>`;
+
+const checkboxes = (id, name, values, checked) => `<div class="checkbox-group" id="${id}">${values.map(value => checkbox(name, value, value, value === checked)).join('')}</div>`;
+
+const checkedValues = (id) => [...document.querySelectorAll(`#${id} input:checked`)].map(i => i.value);
+
+const selectBox = (name, options) => `<select class="select" name="${name}">${Object.entries(options).map(([value, label]) => `<option value="${value}">${label}</option>`).join('')}</select>`;
+
+function filled(form) {
+  return Object.fromEntries([...new FormData(form)].filter(([, value]) => typeof value === 'string' && value.trim()).map(([name, value]) => [name, value.trim()]));
+}
+
+function readJson(text, label) {
+  if (!text) return undefined;
+  try { return JSON.parse(text); } catch(err) { throw new Error(`${label}: not valid JSON: ${err.message}`); }
+}
+
+const withQuery = (path, params) => `${path}?${new URLSearchParams(Object.entries(params).filter(([, value]) => value))}`;
+
+function onSubmit(form, out, work, busy) {
+  const btn = form.querySelector('[type=submit]');
+  const label = btn.textContent;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    setButton(btn, busy || label, true);
+    out.innerHTML = '<div class="spinner"></div>';
+    try { out.innerHTML = await work(filled(form)) || ''; } catch(err) { out.innerHTML = errorBox(err.message); }
+    setButton(btn, label);
+  });
+}
+
+const actionButton = (id, action, label) => `<button type="button" class="btn btn-sm" data-id="${escHtml(id)}" data-action="${action}">${label}</button>`;
+
+const actionButtons = (id, actions) => `<div style="display:flex;gap:0.3rem">${Object.entries(actions).map(([action, label]) => actionButton(id, action, label)).join('')}</div>`;
+
+const tableHtml = (columns, rows) => `<div class="table-wrap"><table><thead><tr>${columns.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.map(cells => `<tr>${cells.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+
+function pagerHtml(page, total, hasNext) {
+  const newer = page > 1 ? `<button type="button" class="btn btn-sm" data-page="${page - 1}">Newer</button>` : '';
+  const older = hasNext ? `<button type="button" class="btn btn-sm" data-page="${page + 1}">Older</button>` : '';
+  return `<div class="form-actions">${newer}${older}<span class="mono">${escHtml(total)} in all</span></div>`;
+}
+
+function listView(area, { load, columns, row, empty, actions = {} }) {
+  const report = document.createElement('div');
+  area.before(report);
+  let current = 1;
+  const render = async (page = current) => {
+    current = page;
+    area.innerHTML = '<div class="spinner"></div>';
+    try {
+      const { items, total, has_next } = await load(page);
+      if (!items.length && page > 1) return await render(page - 1);
+      area.innerHTML = items.length ? tableHtml(columns, items.map(row)) + pagerHtml(page, total, has_next) : `<div class="empty">${empty}</div>`;
+    } catch(e) {
+      area.innerHTML = errorBox(e.message);
+    }
+  };
+  area.addEventListener('click', async (e) => {
+    const { id, action, page } = e.target.dataset;
+    if (page) return render(parseInt(page));
+    if (!action) return;
+    report.innerHTML = '';
+    e.target.disabled = true;
+    try {
+      if (await actions[action](id) !== false) return await render();
+    } catch(err) {
+      report.innerHTML = errorBox(err.message);
+    }
+    e.target.disabled = false;
+  });
+  return render;
+}
+
+async function show(area, work) {
+  area.innerHTML = '<div class="spinner"></div>';
+  try { area.innerHTML = await work(); } catch(e) { area.innerHTML = ''; throw e; }
+  return false;
+}
+
+async function saveFile(path, name) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(await (await expect('GET', path)).blob());
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+const saveResults = (id, type) => saveFile(jobPath(id, type) + '/download', `${type}-${id}.ndjson`);
+
+function errorsHtml({ errors, total }) {
+  const count = `<h2 class="section-title">Failed Pages (${escHtml(total)})</h2>`;
+  if (!errors.length) return count + '<div class="empty">No page failed.</div>';
+  return count + tableHtml(['URL', 'Code', 'Reason'], errors.map(e => [`<span class="mono">${escHtml(e.url)}</span>`, escHtml(e.code), escHtml(e.error)]));
+}
 
 function setButton(btn, text, disabled = false) {
   btn.disabled = disabled;
@@ -546,8 +697,8 @@ function startHealthPoll() {
   clearInterval(healthInterval);
   const update = () => {
     api('GET', '/health')
-      .then(d => { document.getElementById('health-badge').innerHTML = badge(d.status || 'ok'); })
-      .catch(() => { document.getElementById('health-badge').innerHTML = badge('unhealthy'); });
+      .then(d => { byId('health-badge').innerHTML = badge(d.status || 'ok'); })
+      .catch(() => { byId('health-badge').innerHTML = badge('unhealthy'); });
   };
   update();
   healthInterval = setInterval(update, 15000);
@@ -573,7 +724,7 @@ document.querySelectorAll('.nav-link').forEach(el => {
 });
 
 pages.overview = async function() {
-  const $ = document.getElementById('main');
+  const $ = byId('main');
   const header = pageHeader('Overview', 'API health and quick actions.');
   $.innerHTML = header + '<div class="spinner"></div>';
 
@@ -609,327 +760,276 @@ pages.overview = async function() {
     <div class="section"><h2 class="section-title">Connection</h2>
       <div class="cards">
         <div class="card"><div class="card-label">API URL</div><div class="card-value mono" style="font-size:0.82rem;word-break:break-all">${escHtml(url)}</div></div>
-        <div class="card"><div class="card-label">Auth</div><div class="card-value" style="font-size:0.85rem">${key ? 'API Key set' : 'No authentication'}</div></div>
+        ${card('Auth', key ? 'API Key set' : 'No authentication', 'font-size:0.85rem')}
       </div>
     </div>`;
 };
 
+const PAGE_OUTPUTS = { links: 'links', images: 'images', emails: 'emails', phone_numbers: 'phone numbers', page_metadata: 'page metadata' };
+
+const toggles = (options, checked) => `<div class="toggle-group">${Object.entries(options).map(([name, label]) => checkbox(name, label, 'true', name === checked)).join('')}</div>`;
+
 pages.scrape = function() {
-  const $ = document.getElementById('main');
-  $.innerHTML = `
+  byId('main').innerHTML = `
     ${pageHeader('Scrape', 'Extract content from any URL.')}
     <form id="scrape-form">
-      <div class="field"><label class="field-label">URL</label><input class="input" id="s-url" type="url" placeholder="https://example.com" required></div>
-      <div class="field"><label class="field-label">Output Formats</label>
-        <div class="checkbox-group">
-          <label class="checkbox-label"><input type="checkbox" value="markdown" checked> markdown</label>
-          <label class="checkbox-label"><input type="checkbox" value="html"> html</label>
-          <label class="checkbox-label"><input type="checkbox" value="text"> text</label>
-          <label class="checkbox-label"><input type="checkbox" value="json"> json</label>
-          <label class="checkbox-label"><input type="checkbox" value="csv"> csv</label>
-          <label class="checkbox-label"><input type="checkbox" value="xml"> xml</label>
-        </div>
-      </div>
+      ${field('URL', '<input class="input" name="url" type="url" placeholder="https://example.com" required>')}
+      <div class="field"><span class="field-label">Output Formats</span>${checkboxes('s-formats', 'formats', FORMATS, 'markdown')}</div>
       <div class="form-row">
-        <div class="field"><label class="field-label">Timeout (ms)</label><input class="input" id="s-timeout" type="number" value="30000" min="1000" max="120000"></div>
-        <div class="field"><label class="field-label">JS Rendering</label>
-          <select class="select" id="s-js"><option value="auto">Auto-detect</option><option value="true">Force browser</option><option value="false">Skip JS</option></select>
-        </div>
+        ${field('Timeout (ms)', '<input class="input" name="timeout" type="number" value="30000" min="1000" max="120000">')}
+        ${field('JS Rendering', selectBox('wait_for_js', { '': 'Auto-detect', true: 'Force browser', false: 'Skip JS' }))}
       </div>
-      <div class="toggle-group">
-        <label class="checkbox-label"><input type="checkbox" id="s-meta" checked> Metadata</label>
-        <label class="checkbox-label"><input type="checkbox" id="s-screenshot"> Screenshot</label>
-        <label class="checkbox-label"><input type="checkbox" id="s-pdf"> PDF</label>
-      </div>
-      <button type="button" class="collapse-toggle" onclick="document.getElementById('s-advanced').classList.toggle('hidden');this.querySelector('svg').classList.toggle('rotated')">
+      ${toggles({ include_metadata: 'Metadata', screenshot: 'Screenshot', pdf: 'PDF' }, 'include_metadata')}
+      ${toggles({ block_popups: 'Close cookie banners and popups', block_ads: 'Block ads', mobile: 'Browse as a phone' })}
+      <button type="button" class="collapse-toggle" onclick="byId('s-advanced').classList.toggle('hidden');this.querySelector('svg').classList.toggle('rotated')">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor" style="transition:transform .2s"><path d="M3 1l4 4-4 4"/></svg> Advanced Options
       </button>
       <div id="s-advanced" class="hidden">
-        <div class="field"><label class="field-label">CSS Selector</label><input class="input" id="s-css" placeholder="article, main, .content"></div>
-        <div class="field"><label class="field-label">Excluded Tags</label><input class="input" id="s-excluded" placeholder="nav, footer, aside"></div>
+        ${field('CSS Selector', '<input class="input" name="css_selector" placeholder="article, main, .content">')}
+        ${field('Excluded Tags', '<input class="input" name="excluded_tags" placeholder="nav, footer, aside">')}
+        ${field('Wait For', '<input class="input" name="wait_for_selector" placeholder="CSS selector of an element that must be visible first">')}
+        <div class="form-row">
+          ${field('Color Scheme', selectBox('color_scheme', { '': 'Default', light: 'Light', dark: 'Dark' }))}
+          ${field('Screenshot Of', '<input class="input" name="captured" placeholder="CSS selector; the whole page when empty">')}
+        </div>
+        <div class="form-row">
+          ${field('Browser Profile', '<input class="input" name="profile" placeholder="Name of a saved login">')}
+          ${field('Document Pages', '<input class="input" name="pages" placeholder="For files such as PDFs: 1-5,8,12-">')}
+        </div>
+        <div class="field"><span class="field-label">Page Outputs</span>${toggles(PAGE_OUTPUTS)}</div>
+        ${field('Parse Rules', `<p class="field-desc">Fields to read with CSS selectors, as JSON.</p><textarea class="textarea" name="parse_rules" placeholder='{"title": "h1", "next": "a.next@href"}'></textarea>`)}
       </div>
-      <div class="form-actions"><button type="submit" class="btn btn-primary" id="s-submit">Scrape</button></div>
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Scrape</button></div>
     </form>
     <div id="scrape-result"></div>`;
 
-  document.getElementById('scrape-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = document.getElementById('s-submit');
-    const out = document.getElementById('scrape-result');
-    setButton(btn, 'Scraping...', true);
-    out.innerHTML = '<div class="spinner"></div>';
-
-    const formats = [...document.querySelectorAll('#scrape-form .checkbox-group input:checked')].map(i => i.value);
-    const jsVal = document.getElementById('s-js').value;
-    const body = {
-      url: document.getElementById('s-url').value,
+  const form = byId('scrape-form');
+  const out = byId('scrape-result');
+  onSubmit(form, out, async ({ timeout, wait_for_js, include_metadata, excluded_tags, captured, pages: documentPages, parse_rules, ...options }) => {
+    const flags = Object.fromEntries([...form.querySelectorAll('.toggle-group input:checked')].map(i => [i.name, true]));
+    const formats = checkedValues('s-formats');
+    const data = await api('POST', '/scrape', {
+      ...options,
+      ...flags,
       formats,
-      timeout: parseInt(document.getElementById('s-timeout').value),
-      include_metadata: document.getElementById('s-meta').checked,
-      screenshot: document.getElementById('s-screenshot').checked,
-      pdf: document.getElementById('s-pdf').checked,
-    };
-    if (jsVal !== 'auto') body.wait_for_js = jsVal === 'true';
-    const css = document.getElementById('s-css').value.trim();
-    if (css) body.css_selector = css;
-    const excl = document.getElementById('s-excluded').value.trim();
-    if (excl) body.excluded_tags = splitList(excl);
+      timeout: parseInt(timeout),
+      include_metadata: Boolean(include_metadata),
+      wait_for_js: wait_for_js && wait_for_js === 'true',
+      excluded_tags: excluded_tags && splitList(excluded_tags),
+      ...(captured && { screenshot: true, screenshot_options: { selector: captured } }),
+      document: documentPages && { pages: documentPages },
+      parse_rules: readJson(parse_rules, 'Parse rules'),
+    });
+    if (data.error && !data.success) throw new Error(errorText(data));
 
-    try {
-      const data = await api('POST', '/scrape', body);
-      setButton(btn, 'Scrape');
+    const { metadata, screenshot_base64: screenshot, pdf_base64: pdf } = data;
+    const cards = metadata ? `<div class="cards">${metadata.title ? card('Title', escHtml(metadata.title), 'font-size:0.82rem') : ''}${card('Status', escHtml(metadata.status_code || '-'))}${card('Words', escHtml(metadata.word_count || '-'))}</div>` : '';
+    const warnings = (data.warnings || []).map(w => `<p class="field-desc">${escHtml(w)}</p>`).join('');
+    const tabs = [...formats, ...Object.keys(PAGE_OUTPUTS).filter(name => flags[name]), ...(parse_rules ? ['parsed'] : []), 'raw'];
+    const tabButtons = tabs.map((t, i) => `<button class="tab${i ? '' : ' active'}" data-tab="${t}">${t}</button>`).join('');
+    const contents = tabs.map((t, i) => {
+      const value = t === 'raw' ? data : data[t] ?? data[t + '_data'];
+      const text = typeof value === 'string' ? value : value && JSON.stringify(value, null, 2);
+      return `<pre class="code-body${i ? ' hidden' : ''}" data-tab-content="${t}">${escHtml(text || 'No content for this format.')}</pre>`;
+    }).join('');
+    const pdfLink = pdf ? `<div class="form-actions"><a class="btn" download="page.pdf" href="data:application/pdf;base64,${escHtml(pdf)}">Save PDF</a></div>` : '';
+    const image = screenshot ? `<div class="section"><h2 class="section-title">Screenshot</h2><img class="img-preview" src="data:image/png;base64,${escHtml(screenshot)}" alt="Screenshot"></div>` : '';
+    return `<div class="section"><h2 class="section-title">Response</h2>${cards}${warnings}<div class="tabs">${tabButtons}</div>${contents}${pdfLink}${image}</div>`;
+  }, 'Scraping...');
 
-      if (data.error && !data.success) {
-        out.innerHTML = errorBox(data.error);
-        return;
-      }
-
-      let metaHtml = '';
-      if (data.metadata) {
-        metaHtml = '<div class="cards">';
-        if (data.metadata.title) metaHtml += card('Title', escHtml(data.metadata.title), 'font-size:0.82rem');
-        metaHtml += card('Status', escHtml(data.metadata.status_code || '-'));
-        metaHtml += card('Words', escHtml(data.metadata.word_count || '-'));
-        metaHtml += '</div>';
-      }
-
-      const tabKeys = [...formats, 'raw'];
-      let tabsHtml = '<div class="tabs">';
-      tabKeys.forEach((t, i) => {
-        tabsHtml += `<button class="tab${i === 0 ? ' active' : ''}" data-tab="${t}">${t}</button>`;
-      });
-      tabsHtml += '</div>';
-
-      let contentHtml = '';
-      tabKeys.forEach((t, i) => {
-        let val = '';
-        if (t === 'raw') val = JSON.stringify(data, null, 2);
-        else if (t === 'json') val = data.json_data ? JSON.stringify(data.json_data, null, 2) : '';
-        else if (t === 'csv') val = data.csv_data || '';
-        else if (t === 'xml') val = data.xml_data || '';
-        else val = data[t] || '';
-        contentHtml += `<pre class="code-body${i > 0 ? ' hidden' : ''}" data-tab-content="${t}">${escHtml(val || 'No content for this format.')}</pre>`;
-      });
-
-      let screenshotHtml = '';
-      if (data.screenshot_base64) {
-        screenshotHtml = `<div class="section"><h2 class="section-title">Screenshot</h2><img class="img-preview" src="data:image/png;base64,${escHtml(data.screenshot_base64)}" alt="Screenshot"></div>`;
-      }
-
-      out.innerHTML = `<div class="section"><h2 class="section-title">Response</h2>${metaHtml}${tabsHtml}${contentHtml}${screenshotHtml}</div>`;
-
-      out.querySelectorAll('.tab').forEach(tab => {
-        tab.addEventListener('click', () => {
-          out.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-          tab.classList.add('active');
-          out.querySelectorAll('[data-tab-content]').forEach(c => c.classList.add('hidden'));
-          out.querySelector(`[data-tab-content="${tab.dataset.tab}"]`).classList.remove('hidden');
-        });
-      });
-    } catch(err) {
-      setButton(btn, 'Scrape');
-      out.innerHTML = errorBox(err.message);
-    }
+  out.addEventListener('click', (e) => {
+    const chosen = e.target.dataset.tab;
+    if (!chosen) return;
+    out.querySelectorAll('[data-tab]').forEach(t => t.classList.toggle('active', t.dataset.tab === chosen));
+    out.querySelectorAll('[data-tab-content]').forEach(c => c.classList.toggle('hidden', c.dataset.tabContent !== chosen));
   });
 };
 
+/** Pass each server-sent event of a crawl to a function until the stream ends. */
+async function followCrawl(id, onEvent) {
+  const { body } = await request('GET', jobPath(id, 'crawl') + '/stream');
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let rest = '';
+  let name = 'message';
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    rest += decoder.decode(chunk.value, { stream: true });
+    const lines = rest.split('\n');
+    rest = lines.pop();
+    for (const line of lines) {
+      if (line.startsWith('event: ')) name = line.slice(7).trim();
+      if (!line.startsWith('data: ')) continue;
+      onEvent(name, line.slice(6));
+      name = 'message';
+    }
+  }
+}
+
 pages.crawl = function() {
-  const $ = document.getElementById('main');
-  $.innerHTML = `
+  const range = (id, name, value, max) => `<input type="range" name="${name}" min="1" max="${max}" value="${value}" oninput="byId('${id}').textContent=this.value" style="width:100%;accent-color:var(--accent)">`;
+  byId('main').innerHTML = `
     ${pageHeader('Crawl', 'Crawl an entire site with real-time progress.')}
     <form id="crawl-form">
-      <div class="field"><label class="field-label">Start URL</label><input class="input" id="c-url" type="url" placeholder="https://docs.example.com" required></div>
+      ${field('Start URL', '<input class="input" name="url" type="url" placeholder="https://docs.example.com" required>')}
       <div class="form-row">
-        <div class="field"><label class="field-label">Max Pages: <span id="c-pages-val">10</span></label><input type="range" id="c-pages" min="1" max="500" value="10" style="width:100%;accent-color:var(--accent)"></div>
-        <div class="field"><label class="field-label">Max Depth: <span id="c-depth-val">3</span></label><input type="range" id="c-depth" min="1" max="10" value="3" style="width:100%;accent-color:var(--accent)"></div>
+        ${field('Max Pages: <span id="c-pages-val">10</span>', range('c-pages-val', 'max_pages', 10, 500))}
+        ${field('Max Depth: <span id="c-depth-val">3</span>', range('c-depth-val', 'max_depth', 3, 10))}
       </div>
-      <div class="field"><label class="field-label">Strategy</label>
-        <select class="select" id="c-strategy"><option value="bfs">Breadth-First (BFS)</option><option value="dfs">Depth-First (DFS)</option><option value="best_first">Best-First</option></select>
+      ${field('Strategy', selectBox('strategy', { bfs: 'Breadth-First (BFS)', dfs: 'Depth-First (DFS)', best_first: 'Best-First' }))}
+      <div class="field"><span class="field-label">Output Formats</span>${checkboxes('c-formats', 'formats', ['markdown', 'html', 'text'], 'markdown')}</div>
+      ${field('Include Paths', '<input class="input" name="include_path_patterns" placeholder="Regular expressions, e.g. ^/docs/, ^/blog/">')}
+      ${field('Exclude Paths', '<input class="input" name="exclude_path_patterns" placeholder="^/login, ^/admin/">')}
+      <div class="form-row">
+        ${field('Sitemap', selectBox('sitemap', { '': 'When the start page has no links', include: 'Also crawl its pages', skip: 'Never read it', only: 'Crawl only its pages' }))}
+        ${field('Browser Profile', '<input class="input" name="profile" placeholder="Name of a saved login">')}
       </div>
-      <div class="field"><label class="field-label">Output Formats</label>
-        <div class="checkbox-group" id="c-formats">
-          <label class="checkbox-label"><input type="checkbox" value="markdown" checked> markdown</label>
-          <label class="checkbox-label"><input type="checkbox" value="html"> html</label>
-          <label class="checkbox-label"><input type="checkbox" value="text"> text</label>
-        </div>
-      </div>
-      <div class="field"><label class="field-label">Include Paths</label><input class="input" id="c-include" placeholder="Regular expressions, e.g. ^/docs/, ^/blog/"></div>
-      <div class="field"><label class="field-label">Exclude Paths</label><input class="input" id="c-exclude" placeholder="^/login, ^/admin/"></div>
-      <div class="form-actions"><button type="submit" class="btn btn-primary" id="c-submit">Start Crawl</button></div>
+      ${toggles({ ignore_query_parameters: 'Treat URLs that differ only in their query string as one page' })}
+      ${field('Scrape Options', `<p class="field-desc">Any /scrape option for every page, as JSON.</p><textarea class="textarea" name="scrape_options" placeholder='{"links": true, "block_popups": true}'></textarea>`)}
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Start Crawl</button></div>
     </form>
+    <div id="crawl-error"></div>
     <div id="crawl-monitor"></div>`;
 
-  document.getElementById('c-pages').addEventListener('input', e => document.getElementById('c-pages-val').textContent = e.target.value);
-  document.getElementById('c-depth').addEventListener('input', e => document.getElementById('c-depth-val').textContent = e.target.value);
+  const form = byId('crawl-form');
+  onSubmit(form, byId('crawl-error'), async ({ max_pages, max_depth, include_path_patterns = '', exclude_path_patterns = '', ignore_query_parameters, scrape_options, ...options }) => {
+    const { job_id: id, status } = await call('POST', '/crawl', {
+      ...options,
+      max_pages: parseInt(max_pages),
+      max_depth: parseInt(max_depth),
+      formats: checkedValues('c-formats'),
+      include_path_patterns: include_path_patterns ? splitList(include_path_patterns) : undefined,
+      exclude_path_patterns: exclude_path_patterns ? splitList(exclude_path_patterns) : undefined,
+      ignore_query_parameters: ignore_query_parameters && true,
+      scrape_options: readJson(scrape_options, 'Scrape options'),
+    });
+    trackJob(id, 'crawl', options.url);
+    form.classList.add('hidden');
+    byId('crawl-monitor').innerHTML = `
+      <div class="section">
+        <h2 class="section-title">Job: <span class="mono">${escHtml(id)}</span></h2>
+        <div class="cards">${card('Status', `<span id="cm-status">${badge(status || 'queued')}</span>`)}${card('Pages', `<span id="cm-pages">0 / ${max_pages}</span>`)}</div>
+        <div class="progress-bar"><div class="progress-fill" id="cm-bar" style="width:0%"></div></div>
+        <div class="sse-log" id="cm-log"></div>
+        <div class="form-actions">
+          <button class="btn" id="cm-results">Load Results</button>
+          <button class="btn" id="cm-errors">Failed Pages</button>
+          <button class="btn" id="cm-download">Download</button>
+          <button class="btn" id="cm-cancel">Cancel</button>
+          <button class="btn" onclick="pages.crawl()">New Crawl</button>
+        </div>
+        <div id="cm-results-area"></div>
+      </div>`;
 
-  document.getElementById('crawl-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = document.getElementById('c-submit');
-    const mon = document.getElementById('crawl-monitor');
-    setButton(btn, 'Starting...', true);
-
-    const formats = [...document.querySelectorAll('#c-formats input:checked')].map(i => i.value);
-    const body = {
-      url: document.getElementById('c-url').value,
-      max_pages: parseInt(document.getElementById('c-pages').value),
-      max_depth: parseInt(document.getElementById('c-depth').value),
-      strategy: document.getElementById('c-strategy').value,
-      formats,
-    };
-    const inc = document.getElementById('c-include').value.trim();
-    if (inc) body.include_path_patterns = splitList(inc);
-    const exc = document.getElementById('c-exclude').value.trim();
-    if (exc) body.exclude_path_patterns = splitList(exc);
-
-    try {
-      const data = await api('POST', '/crawl', body);
-      setButton(btn, 'Start Crawl');
-
-      if (!data.job_id) {
-        mon.innerHTML = errorBox(data.error || 'No job ID returned');
-        return;
+    const log = byId('cm-log');
+    followCrawl(id, (event, text) => {
+      let progress;
+      try { progress = JSON.parse(text); } catch { progress = null; }
+      log.innerHTML += `<div><span class="sse-event">[${escHtml(event)}]</span>${escHtml(text)}</div>`;
+      log.scrollTop = log.scrollHeight;
+      if (progress?.pages_scraped != null) {
+        const total = progress.total_pages || max_pages;
+        byId('cm-bar').style.width = Math.round((progress.pages_scraped / total) * 100) + '%';
+        byId('cm-pages').textContent = progress.pages_scraped + ' / ' + total;
       }
+      byId('cm-status').innerHTML = badge(ENDED.includes(event) ? event : 'in_progress');
+    }).catch(() => {});
 
-      trackJob(data.job_id, 'crawl', body.url);
-
-      document.getElementById('crawl-form').classList.add('hidden');
-      mon.innerHTML = `
-        <div class="section">
-          <h2 class="section-title">Job: <span class="mono">${escHtml(data.job_id)}</span></h2>
-          <div class="cards"><div class="card"><div class="card-label">Status</div><div class="card-value" id="cm-status">${badge(data.status || 'queued')}</div></div><div class="card"><div class="card-label">Pages</div><div class="card-value" id="cm-pages">0 / ${body.max_pages}</div></div></div>
-          <div class="progress-bar"><div class="progress-fill" id="cm-bar" style="width:0%"></div></div>
-          <div class="sse-log" id="cm-log"></div>
-          <div class="form-actions">
-            <button class="btn" id="cm-results">Load Results</button>
-            <button class="btn" onclick="pages.crawl()">New Crawl</button>
-          </div>
-          <div id="cm-results-area"></div>
-        </div>`;
-
-      const { url: apiUrl } = getSettings();
-      try {
-        const res = await fetch(apiUrl + '/crawl/' + encodeURIComponent(data.job_id) + '/stream', { headers: apiHeaders() });
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buf = '';
-        const log = document.getElementById('cm-log');
-
-        async function read() {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buf += decoder.decode(value, { stream: true });
-            const lines = buf.split('\n');
-            buf = lines.pop();
-            let evtName = null;
-            for (const line of lines) {
-              if (line.startsWith('event: ')) evtName = line.slice(7).trim();
-              else if (line.startsWith('data: ')) {
-                const raw = line.slice(6);
-                let parsed;
-                try { parsed = JSON.parse(raw); } catch { parsed = raw; }
-                log.innerHTML += `<div><span class="sse-event">[${escHtml(evtName || 'message')}]</span>${escHtml(typeof parsed === 'string' ? parsed : JSON.stringify(parsed))}</div>`;
-                log.scrollTop = log.scrollHeight;
-                if (parsed && parsed.pages_scraped != null) {
-                  const total = parsed.total_pages || body.max_pages;
-                  const pct = Math.round((parsed.pages_scraped / total) * 100);
-                  document.getElementById('cm-bar').style.width = pct + '%';
-                  document.getElementById('cm-pages').textContent = parsed.pages_scraped + ' / ' + total;
-                }
-                const status = ['completed', 'failed', 'cancelled'].includes(evtName) ? evtName : 'in_progress';
-                document.getElementById('cm-status').innerHTML = badge(status);
-                evtName = null;
-              }
-            }
-          }
-        }
-        read().catch(() => {});
-      } catch {}
-
-      document.getElementById('cm-results').addEventListener('click', async () => {
-        const area = document.getElementById('cm-results-area');
-        area.innerHTML = '<div class="spinner"></div>';
-        try {
-          const res = await getJob(data.job_id, 'crawl', 50);
-          let html = `<h2 class="section-title">Results (${escHtml(res.total_results || (res.results || []).length)} pages)</h2>`;
-          if (res.results && res.results.length) {
-            html += '<div class="table-wrap"><table><thead><tr><th>URL</th><th>Status</th><th>Words</th></tr></thead><tbody>';
-            for (const r of res.results) {
-              html += `<tr><td class="mono" style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(r.url || r.metadata?.url || '-')}</td><td>${escHtml(r.metadata?.status_code || '-')}</td><td>${escHtml(r.metadata?.word_count || '-')}</td></tr>`;
-            }
-            html += '</tbody></table></div>';
-          }
-          html += jsonBlock(res);
-          area.innerHTML = html;
-        } catch(err) {
-          area.innerHTML = errorBox(err.message);
-        }
-      });
-
-    } catch(err) {
-      setButton(btn, 'Start Crawl');
-      mon.innerHTML = errorBox(err.message);
-    }
-  });
+    const area = byId('cm-results-area');
+    const onClick = (button, work) => byId(button).addEventListener('click', () => work().catch(err => { area.innerHTML = errorBox(err.message); }));
+    onClick('cm-results', () => show(area, async () => {
+      const job = await getJob(id, 'crawl', 50);
+      const rows = job.results.map(r => [`<div class="mono" style="max-width:400px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(r.url || r.metadata?.url || '-')}</div>`, escHtml(r.metadata?.status_code || '-'), escHtml(r.metadata?.word_count || '-')]);
+      return `<h2 class="section-title">Results (${escHtml(job.total_results)} pages)</h2>${rows.length ? tableHtml(['URL', 'Status', 'Words'], rows) : ''}${jsonBlock(job)}`;
+    }));
+    onClick('cm-errors', () => show(area, async () => errorsHtml(await jobErrors(id, 'crawl'))));
+    onClick('cm-download', () => saveResults(id, 'crawl'));
+    onClick('cm-cancel', () => call('DELETE', jobPath(id, 'crawl')));
+  }, 'Starting...');
 };
 
 pages.jobs = function() {
-  const $ = document.getElementById('main');
-
-  $.innerHTML = `
-    ${pageHeader('Jobs', 'Track crawl and batch jobs.')}
+  byId('main').innerHTML = `
+    ${pageHeader('Jobs', 'Track crawls, batches and agent jobs.')}
     <div style="display:flex;gap:0.5rem;margin-bottom:1.5rem;flex-wrap:wrap;align-items:flex-end">
       <div style="flex:1;min-width:200px"><label class="field-label">Track a Job</label><input class="input" id="j-add-id" placeholder="Job ID"></div>
-      <select class="select" id="j-add-type" style="width:120px"><option value="crawl">Crawl</option><option value="batch">Batch</option></select>
+      <select class="select" id="j-add-type" style="width:120px"><option value="crawl">Crawl</option><option value="batch">Batch</option><option value="agent">Agent</option></select>
       <button class="btn" id="j-add">Add</button>
+      <button class="btn" id="j-recent">Add Recent</button>
       <button class="btn" id="j-refresh">Refresh All</button>
     </div>
+    <div id="jobs-queue"></div>
+    <div id="jobs-error"></div>
     <div id="jobs-table"></div>
     <div id="jobs-detail"></div>`;
 
   const renderTable = () => {
     const jobs = trackedJobs();
-    const area = document.getElementById('jobs-table');
+    const area = byId('jobs-table');
     if (jobs.length === 0) { area.innerHTML = '<div class="empty">No tracked jobs. Start a crawl or add a job ID above.</div>'; return; }
-    let html = '<div class="table-wrap"><table><thead><tr><th>Job ID</th><th>Type</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead><tbody>';
-    for (const j of jobs) {
-      const st = j._status ? badge(j._status) : '-';
-      const created = j.created ? new Date(j.created).toLocaleString() : '-';
-      html += `<tr><td class="mono">${escHtml(j.id)}</td><td>${escHtml(j.type)}</td><td>${st}</td><td class="mono" style="font-size:0.7rem">${created}</td>
-        <td><div style="display:flex;gap:0.3rem"><button class="btn btn-sm" data-id="${escHtml(j.id)}" data-type="${escHtml(j.type)}" onclick="viewJob(this.dataset.id, this.dataset.type)">View</button><button class="btn btn-sm" data-id="${escHtml(j.id)}" onclick="removeJob(this.dataset.id)">Remove</button></div></td></tr>`;
-    }
-    html += '</tbody></table></div>';
-    area.innerHTML = html;
+    area.innerHTML = tableHtml(['Job ID', 'Type', 'Status', 'Created', 'Actions'], jobs.map(j => {
+      const pageActions = j.type === 'agent' ? {} : { errors: 'Failed Pages', download: 'Download' };
+      const buttons = actionButtons(j.id, { view: 'View', ...pageActions, ...(ENDED.includes(j._status) ? {} : { cancel: 'Cancel' }), remove: 'Remove' });
+      return [`<span class="mono">${escHtml(j.id)}</span>`, escHtml(j.type), j._status ? badge(j._status) : '-', timeHtml(new Date(j.created).getTime() / 1000), buttons];
+    }));
   };
 
-  window.removeJob = (id) => {
-    saveTrackedJobs(trackedJobs().filter(j => j.id !== id));
-    renderTable();
-    document.getElementById('jobs-detail').innerHTML = '';
+  const detail = byId('jobs-detail');
+  const report = (message) => { byId('jobs-error').innerHTML = message ? errorBox(message) : ''; };
+  const actions = {
+    view: (id, type) => show(detail, async () => `<div class="section"><h2 class="section-title">Job: ${escHtml(id)}</h2>${jsonBlock(await getJob(id, type, 20))}</div>`),
+    errors: (id, type) => show(detail, async () => errorsHtml(await jobErrors(id, type))),
+    download: saveResults,
+    cancel: (id, type) => call('DELETE', jobPath(id, type)),
+    remove: (id) => {
+      saveTrackedJobs(trackedJobs().filter(j => j.id !== id));
+      renderTable();
+      detail.innerHTML = '';
+    },
   };
 
-  window.viewJob = async (id, type) => {
-    const area = document.getElementById('jobs-detail');
-    area.innerHTML = '<div class="spinner"></div>';
+  byId('jobs-table').addEventListener('click', async (e) => {
+    const { id, action } = e.target.dataset;
+    if (!action) return;
+    report('');
+    try { await actions[action](id, trackedJobs().find(j => j.id === id).type); } catch(err) { report(err.message); }
+  });
+
+  byId('j-recent').addEventListener('click', async () => {
+    report('');
     try {
-      const data = await getJob(id, type, 20);
-      area.innerHTML = `<div class="section"><h2 class="section-title">Job: ${escHtml(id)}</h2>${jsonBlock(data)}</div>`;
+      const lists = await Promise.allSettled([['crawl', '/crawl?limit=20'], ['agent', '/agent/jobs?limit=20']].map(async ([type, path]) => (await call('GET', path)).jobs.map(j => ({ ...j, type }))));
+      if (lists.every(l => l.status === 'rejected')) throw lists[0].reason;
+      const known = new Set(trackedJobs().map(j => j.id));
+      const found = lists.flatMap(l => l.value || []).filter(j => !known.has(j.job_id));
+      const added = found.map(j => ({ id: j.job_id, type: j.type, url: '', created: new Date(j.created_at * 1000).toISOString(), _status: j.status }));
+      saveTrackedJobs([...added, ...trackedJobs()].sort((a, b) => b.created.localeCompare(a.created)).slice(0, 50));
+      renderTable();
+    } catch(err) { report(err.message); }
+  });
+
+  const showQueue = async () => {
+    const area = byId('jobs-queue');
+    try {
+      const queue = await call('GET', '/queue/status');
+      const running = Object.values(queue.jobs).reduce((sum, counts) => sum + (counts.in_progress || 0), 0);
+      const waiting = Object.values(queue.jobs).reduce((sum, counts) => sum + (counts.queued || 0), 0);
+      area.innerHTML = `<div class="cards">${card('Worker', badge(queue.worker_running ? 'ok' : 'unhealthy'))}${card('Jobs running', running)}${card('Jobs queued', waiting)}</div>`;
     } catch(e) {
       area.innerHTML = errorBox(e.message);
     }
   };
 
-  document.getElementById('j-add').addEventListener('click', () => {
-    const id = document.getElementById('j-add-id').value.trim();
+  byId('j-add').addEventListener('click', () => {
+    const id = byId('j-add-id').value.trim();
     if (!/^[a-f0-9]{12}$/.test(id)) return;
-    const type = document.getElementById('j-add-type').value;
+    const type = byId('j-add-type').value;
     trackJob(id, type, '');
-    document.getElementById('j-add-id').value = '';
+    byId('j-add-id').value = '';
     renderTable();
   });
 
-  document.getElementById('j-refresh').addEventListener('click', async () => {
-    const btn = document.getElementById('j-refresh');
+  byId('j-refresh').addEventListener('click', async () => {
+    const btn = byId('j-refresh');
     setButton(btn, 'Refreshing...', true);
     const jobs = trackedJobs();
     for (const j of jobs) {
@@ -941,13 +1041,359 @@ pages.jobs = function() {
     saveTrackedJobs(jobs);
     setButton(btn, 'Refresh All');
     renderTable();
+    showQueue();
   });
+
+  renderTable();
+  showQueue();
+};
+
+const monitorsApi = (method, path = '', body) => call(method, '/monitors' + path, body);
+
+function changeHtml(change) {
+  const lines = [
+    ...change.fields.map(f => `${f.path}: ${JSON.stringify(f.old)} -> ${JSON.stringify(f.new)}`),
+    ...change.added_urls.map(u => '+ ' + u),
+    ...change.removed_urls.map(u => '- ' + u),
+    ...change.new_results.map(h => '+ ' + h.url),
+  ];
+  return `<p class="field-desc" style="margin-top:1rem">${escHtml(localTime(change.detected_at))}: ${escHtml(change.summary)}</p>${jsonBlock(change.diff || lines.join('\n'), change.target_type)}`;
+}
+
+pages.monitors = function() {
+  byId('main').innerHTML = `
+    ${pageHeader('Monitors', 'Watch pages, sitemaps and searches for changes.')}
+    <form id="monitor-form">
+      <div class="form-row">
+        ${field('Type', selectBox('type', { page: 'Page', sitemap: 'Sitemap', search: 'Search' }))}
+        ${field('Minutes Between Runs', '<input class="input" name="every" type="number" value="1440" min="1" max="525600" required>')}
+      </div>
+      ${field('<span id="m-target-label">URL</span>', '<input class="input" name="target" placeholder="https://example.com/pricing" required>')}
+      <div id="m-selector-field">${field('CSS Selector', '<input class="input" name="selector" placeholder="Region to watch; the main content when empty">')}</div>
+      ${field('Webhook URL', '<input class="input" name="webhook_url" type="url" placeholder="Optional">')}
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Create Monitor</button><button type="button" class="btn" id="m-refresh">Refresh</button></div>
+    </form>
+    <div id="monitors-error"></div>
+    <div id="monitors-table"></div>
+    <div id="monitor-detail"></div>`;
+
+  const form = byId('monitor-form');
+  const { type, target: targetInput } = form.elements;
+  type.addEventListener('change', () => {
+    const search = type.value === 'search';
+    byId('m-target-label').textContent = search ? 'Query' : 'URL';
+    targetInput.placeholder = search ? 'web scraping api' : 'https://example.com/pricing';
+    byId('m-selector-field').classList.toggle('hidden', type.value !== 'page');
+  });
+
+  const detail = byId('monitor-detail');
+  const showChanges = (id) => show(detail, async () => {
+    const [monitor, { changes }] = await Promise.all([monitorsApi('GET', '/' + id), monitorsApi('GET', `/${id}/changes?limit=10`)]);
+    const failure = monitor.last_error ? errorBox(`Last run failed: ${monitor.last_error.message}`) : '';
+    const none = `<div class="empty">${monitor.baseline_at ? 'No changes so far.' : 'The first run has not finished.'}</div>`;
+    return `<div class="section"><h2 class="section-title">${escHtml(monitor.name)}</h2>${failure}${changes.map(changeHtml).join('') || none}</div>`;
+  });
+
+  const renderTable = listView(byId('monitors-table'), {
+    load: async (page) => { const { monitors, ...rest } = await monitorsApi('GET', `?page=${page}&limit=25`); return { items: monitors, ...rest }; },
+    columns: ['Name', 'Type', 'Status', 'Last Change', 'Next Run', 'Actions'],
+    row: (m) => {
+      const toggle = m.status === 'paused' ? { resume: 'Resume' } : { pause: 'Pause' };
+      return [escHtml(m.name), escHtml(m.target.type), badge(m.consecutive_failures ? 'failed' : m.status), timeHtml(m.last_change_at), timeHtml(m.next_run_at),
+        actionButtons(m.monitor_id, { changes: 'Changes', run: 'Run', ...toggle, delete: 'Delete' })];
+    },
+    empty: 'No monitors yet.',
+    actions: {
+      changes: showChanges,
+      run: (id) => monitorsApi('POST', `/${id}/run`),
+      pause: (id) => monitorsApi('PATCH', '/' + id, { status: 'paused' }),
+      resume: (id) => monitorsApi('PATCH', '/' + id, { status: 'active' }),
+      delete: async (id) => {
+        if (!confirm('Delete this monitor with its history?')) return false;
+        await monitorsApi('DELETE', '/' + id);
+        detail.innerHTML = '';
+      },
+    },
+  });
+
+  onSubmit(form, byId('monitors-error'), async ({ type, every, target, selector, webhook_url }) => {
+    await monitorsApi('POST', '', {
+      name: target.slice(0, 200),
+      target: { type, [type === 'search' ? 'query' : 'url']: target, include_selectors: type === 'page' && selector ? [selector] : undefined },
+      schedule: { interval_minutes: parseInt(every) },
+      webhook_url,
+    });
+    await renderTable();
+  }, 'Creating...');
+
+  byId('m-refresh').addEventListener('click', () => renderTable());
 
   renderTable();
 };
 
+pages.files = function() {
+  byId('main').innerHTML = `
+    ${pageHeader('Files', 'Convert a PDF, Office document, e-book, e-mail or image to text.')}
+    <form id="file-form">
+      ${field('File', '<input class="input" type="file" name="file" required>')}
+      <div class="form-row">
+        ${field('Output Format', selectBox('formats', Object.fromEntries(FORMATS.map(f => [f, f]))))}
+        ${field('Scans', selectBox('ocr', { auto: 'Local engine, else the language model', local: 'Local engine only', force: 'Read every page as a scan', off: 'Do not read scans' }))}
+      </div>
+      ${field('Pages', '<input class="input" name="pages" placeholder="All, or pages, slides or sheets such as 1-5,8,12-">')}
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Convert</button></div>
+    </form>
+    <div id="file-result"></div>`;
+
+  const form = byId('file-form');
+  onSubmit(form, byId('file-result'), async ({ formats, ...options }) => {
+    const body = new FormData();
+    body.append('file', form.elements.file.files[0]);
+    Object.entries({ formats, ...options }).forEach(([name, value]) => body.append(name, value));
+    const { document: info, warnings, error, ...content } = await call('POST', '/parse/file', body);
+    const read = info.page_count ? card(info.page_unit || 'page', `${escHtml(info.pages_read ?? '-')} / ${escHtml(info.page_count)}`) : '';
+    const cards = `<div class="cards">${card('Format', escHtml(info.format || '-'))}${read}${card('Read by OCR', info.ocr_pages.length)}</div>`;
+    const notes = warnings.map(w => `<p class="field-desc">${escHtml(w)}</p>`).join('');
+    return cards + notes + (error ? errorBox(error) : jsonBlock(content[formats] ?? content[formats + '_data'] ?? '', formats));
+  });
+};
+
+const stepText = (step) => `${(step.elapsed_ms / 1000).toFixed(1)}s ${step.action}${step.ok ? '' : ' (failed)'} ${step.url || step.query || ''} ${step.reason}`;
+
+pages.agent = function() {
+  byId('main').innerHTML = `
+    ${pageHeader('Agent', 'Search and read pages until a question or schema is filled in. Needs a language model and a worker.')}
+    <form id="agent-form">
+      ${field('Goal', '<textarea class="textarea" name="prompt" placeholder="Find the pricing tiers and their monthly cost" required></textarea>')}
+      <div class="form-row">
+        ${field('Start Pages', '<input class="input" name="urls" placeholder="https://example.com, https://example.org">')}
+        ${field('Effort', selectBox('effort', { '': 'Default', low: 'Low', medium: 'Medium', high: 'High' }))}
+      </div>
+      ${field('JSON Schema', `<textarea class="textarea" name="schema" placeholder='{"type": "object", "properties": {"tiers": {"type": "array"}}}'></textarea>`)}
+      <div class="toggle-group">${checkbox('only_urls', 'Read the start pages and nothing else')}</div>
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Start</button></div>
+    </form>
+    <div id="agent-started"></div>
+    <div id="agent-table"></div>
+    <div id="agent-detail"></div>`;
+
+  const detail = byId('agent-detail');
+  const render = listView(byId('agent-table'), {
+    load: async (page) => { const { jobs, ...rest } = await call('GET', `/agent/jobs?page=${page}&limit=25`); return { items: jobs, ...rest }; },
+    columns: ['Goal', 'Status', 'Started', 'Actions'],
+    row: (j) => {
+      const going = ['queued', 'in_progress'].includes(j.status);
+      return [escHtml(j.prompt.slice(0, 80)), badge(j.status), timeHtml(j.created_at), actionButtons(j.job_id, { view: 'View', ...(going ? { cancel: 'Cancel' } : {}) })];
+    },
+    empty: 'No agent jobs yet.',
+    actions: {
+      view: (id) => show(detail, async () => {
+        const [job, trace] = await Promise.all([call('GET', jobPath(id, 'agent')), call('GET', jobPath(id, 'agent') + '/trace?limit=200')]);
+        const failure = job.error || job.result?.error;
+        const steps = trace.results.map(step => `<div>${escHtml(stepText(step))}</div>`).join('') || 'No steps yet.';
+        const result = job.result ? jsonBlock({ data: job.result.data ?? job.result.partial, sources: job.result.sources }, 'result') : '';
+        return `<div class="section"><h2 class="section-title">${escHtml(job.prompt)}</h2>${badge(job.status)}<div class="sse-log" style="margin-top:0.75rem">${steps}</div>${failure ? errorBox(failure) : ''}${result}</div>`;
+      }),
+      cancel: (id) => call('DELETE', jobPath(id, 'agent')),
+    },
+  });
+
+  onSubmit(byId('agent-form'), byId('agent-started'), async ({ urls = '', schema, only_urls, ...body }) => {
+    const job = await call('POST', '/agent/jobs', { ...body, urls: splitList(urls), only_urls: Boolean(only_urls), schema: readJson(schema, 'JSON schema') });
+    trackJob(job.job_id, 'agent', '');
+    await render(1);
+  });
+  render();
+};
+
+pages.browsers = function() {
+  byId('main').innerHTML = `
+    ${pageHeader('Browsers', 'Drive a page step by step, and keep its login as a profile for later requests.')}
+    <form id="session-form">
+      <div class="form-row">
+        ${field('Page', '<input class="input" name="url" type="url" placeholder="Blank page when empty">')}
+        ${field('Profile', '<input class="input" name="profile" placeholder="Saved login to start from">')}
+      </div>
+      <div class="toggle-group">${checkbox('save_profile', 'Save cookies and storage to the profile when the session ends')}</div>
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Open Session</button></div>
+    </form>
+    <div id="session-opened"></div>
+    <h2 class="section-title">Open Sessions</h2>
+    <div id="session-table"></div>
+    <div id="session-detail"></div>
+    <h2 class="section-title">Profiles</h2>
+    <div id="profile-table"></div>`;
+
+  const sessionPath = (id) => '/browser/sessions/' + encodeURIComponent(id);
+  const detail = byId('session-detail');
+  const view = (id) => show(detail, async () => {
+    const image = URL.createObjectURL(await (await expect('GET', sessionPath(id) + '/screenshot')).blob());
+    return `<form id="act-form" data-id="${escHtml(id)}">
+        ${field('Open Page', '<input class="input" name="url" type="url" placeholder="Stay on this page when empty">')}
+        ${field('Actions', `<textarea class="textarea" name="actions" placeholder='[{"type": "type", "selector": "#user", "text": "me"}, {"type": "click", "selector": "#login"}]'></textarea>`)}
+        <div class="form-actions"><button type="submit" class="btn">Run</button></div>
+      </form><div id="act-result"></div><img class="img-preview" style="margin-bottom:1.5rem" src="${image}" alt="Page of the session">`;
+  }).then((unchanged) => {
+    onSubmit(byId('act-form'), byId('act-result'), async ({ url, actions }) => {
+      const { action_warnings } = await call('POST', sessionPath(id) + '/interact', { url, actions: readJson(actions, 'Actions') });
+      await Promise.all([view(id), renderSessions()]);
+      byId('act-result').innerHTML = action_warnings.map(errorBox).join('');
+    });
+    return unchanged;
+  });
+
+  const renderSessions = listView(byId('session-table'), {
+    load: async () => { const { sessions, total } = await call('GET', '/browser/sessions'); return { items: sessions, total }; },
+    columns: ['Page', 'Profile', 'Last Used', 'Ends', 'Actions'],
+    row: (s) => [`<span class="mono">${escHtml(s.current_url || 'blank')}</span>`, escHtml(s.profile || '-'), timeHtml(s.last_used_at), timeHtml(s.expires_at), actionButtons(s.id, { view: 'View', close: 'Close' })],
+    empty: 'No open sessions.',
+    actions: {
+      view,
+      close: async (id) => {
+        const { profile_saved } = await call('DELETE', sessionPath(id));
+        detail.innerHTML = '';
+        if (profile_saved) await renderProfiles();
+      },
+    },
+  });
+
+  const renderProfiles = listView(byId('profile-table'), {
+    load: async (page) => { const { profiles, ...rest } = await call('GET', `/browser/profiles?page=${page}&limit=25`); return { items: profiles, ...rest }; },
+    columns: ['Name', 'Sites', 'Cookies', 'Saved', 'Actions'],
+    row: (p) => [escHtml(p.name), escHtml(p.domains.join(', ') || '-'), escHtml(p.cookie_count), timeHtml(p.saved_at), actionButtons(p.name, { delete: 'Delete' })],
+    empty: 'No saved profiles.',
+    actions: { delete: async (name) => confirm(`Delete the profile ${name} with its cookies?`) && call('DELETE', '/browser/profiles/' + encodeURIComponent(name)) },
+  });
+
+  onSubmit(byId('session-form'), byId('session-opened'), async ({ save_profile, ...body }) => {
+    const { id } = await call('POST', '/browser/sessions', { ...body, save_profile: Boolean(save_profile) });
+    await Promise.all([view(id), renderSessions()]);
+  });
+  renderSessions();
+  renderProfiles();
+};
+
+pages.keys = function() {
+  byId('main').innerHTML = `
+    ${pageHeader('API Keys', 'Give each client its own key, scopes, domains and limits. Needs the admin key.')}
+    <form id="key-form">
+      ${field('Name', '<input class="input" name="name" maxlength="100" required>')}
+      <div class="field"><span class="field-label">Scopes</span><p class="field-desc">Every group that is not reserved for the admin when none is chosen.</p><div class="checkbox-group" id="key-scopes"></div></div>
+      <div class="form-row">
+        ${field('Allowed Domains', '<input class="input" name="allowed_domains" placeholder="Any, or example.com, example.org">')}
+        ${field('Blocked Domains', '<input class="input" name="blocked_domains" placeholder="None">')}
+      </div>
+      <div class="form-row">
+        ${field('Requests per Minute', '<input class="input" name="rate_limit_rpm" type="number" min="1" max="100000" placeholder="Server default">')}
+        ${field('Requests at Once', '<input class="input" name="max_concurrency" type="number" min="1" max="1000" placeholder="No limit">')}
+      </div>
+      ${field('Days Until It Expires', '<input class="input" name="expires_in_days" type="number" min="0" max="3650" step="any" placeholder="Never">')}
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Create Key</button></div>
+    </form>
+    <div id="key-created"></div>
+    <div id="key-table"></div>`;
+
+  const render = listView(byId('key-table'), {
+    load: async () => {
+      const { keys, total, available_scopes } = await call('GET', '/keys');
+      if (!byId('key-scopes').children.length) byId('key-scopes').outerHTML = checkboxes('key-scopes', 'scope', available_scopes);
+      return { items: keys, total };
+    },
+    columns: ['ID', 'Name', 'Scopes', 'Domains', 'RPM', 'Expires', 'Actions'],
+    row: (k) => {
+      const domains = [...k.allowed_domains, ...k.blocked_domains.map(d => 'not ' + d)].join(', ');
+      return [`<span class="mono">${escHtml(k.id)}</span>`, escHtml(k.name), escHtml(k.scopes.join(', ') || 'all'), escHtml(domains || 'any'), escHtml(k.rate_limit_rpm ?? '-'),
+        k.expired ? badge('expired') : timeHtml(k.expires_at), actionButtons(k.id, { revoke: 'Revoke' })];
+    },
+    empty: 'No keys besides the admin key.',
+    actions: { revoke: async (id) => confirm('Revoke this key, cancel its jobs and delete its browser profiles?') && call('DELETE', '/keys/' + encodeURIComponent(id)) },
+  });
+
+  onSubmit(byId('key-form'), byId('key-created'), async ({ name, scope, allowed_domains = '', blocked_domains = '', ...limits }) => {
+    const numbers = Object.fromEntries(Object.entries(limits).map(([limit, value]) => [limit, Number(value)]));
+    const created = await call('POST', '/keys', { name, scopes: checkedValues('key-scopes'), allowed_domains: splitList(allowed_domains), blocked_domains: splitList(blocked_domains), ...numbers });
+    await render(1);
+    return `<p class="field-desc">Store these now. They are not shown again.</p>${jsonBlock(created.key, 'key')}${created.webhook_secret ? jsonBlock(created.webhook_secret, 'webhook secret') : ''}`;
+  });
+  render();
+};
+
+function filteredList(formId, areaId, options) {
+  const form = byId(formId);
+  const render = listView(byId(areaId), { ...options, load: (page) => options.load({ ...filled(form), page, limit: 25 }) });
+  form.addEventListener('submit', (e) => { e.preventDefault(); render(1); });
+  render();
+  return render;
+}
+
+pages.activity = function() {
+  byId('main').innerHTML = `
+    ${pageHeader('Activity', 'The latest 2000 requests to this server. URLs, bodies and credentials are never logged.')}
+    <form id="activity-form">
+      <div class="form-row">
+        ${field('Endpoint', '<input class="input" name="endpoint" placeholder="/scrape">')}
+        ${field('Host', '<input class="input" name="host" placeholder="example.com">')}
+      </div>
+      <div class="form-row">
+        ${field('Key ID', '<input class="input" name="key_id" placeholder="Any key">')}
+        ${field('Tag', '<input class="input" name="tag" placeholder="Label sent in X-Pawgrab-Tags">')}
+      </div>
+      <div class="toggle-group">${checkbox('errors_only', 'Only errors')}</div>
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Refresh</button></div>
+    </form>
+    <div id="activity-table"></div>`;
+
+  filteredList('activity-form', 'activity-table', {
+    load: async (query) => { const { requests, ...rest } = await call('GET', withQuery('/activity', query)); return { items: requests, ...rest }; },
+    columns: ['Time', 'Request', 'Status', 'Took', 'Key', 'Hosts'],
+    row: (r) => [timeHtml(r.timestamp), `<span class="mono">${escHtml(`${r.method} ${r.endpoint}`)}</span>`, `<span style="color:var(${r.status < 400 ? '--green' : '--red'})">${escHtml(r.status)}</span>`,
+      `${Math.round(r.duration_ms)} ms`, escHtml(r.key_id || '-'), escHtml(r.target_hosts.join(', ') || '-')],
+    empty: 'No requests match.',
+  });
+};
+
+pages.webhooks = function() {
+  byId('main').innerHTML = `
+    ${pageHeader('Webhooks', 'Deliveries of the last seven days. Failed ones are repeated on their own; Send Again repeats one now.')}
+    <form id="hook-test-form" style="display:flex;gap:0.5rem;align-items:flex-end">
+      <div style="flex:1">${field('Test a Receiver', '<input class="input" name="url" type="url" placeholder="https://example.com/hook" required>')}</div>
+      <button type="submit" class="btn" style="margin-bottom:1rem">Send Sample</button>
+    </form>
+    <div id="hook-test-result"></div>
+    <form id="hook-form">
+      <div class="form-row">
+        ${field('Job ID', '<input class="input" name="job_id" placeholder="Any job">')}
+        ${field('Status', selectBox('status', { '': 'Any', pending: 'Pending', delivered: 'Delivered', retrying: 'Retrying', failed: 'Failed' }))}
+      </div>
+      <div class="form-actions"><button type="submit" class="btn btn-primary">Refresh</button></div>
+    </form>
+    <div id="hook-table"></div>
+    <div id="hook-detail"></div>`;
+
+  const path = (id) => '/webhooks/deliveries/' + encodeURIComponent(id);
+  filteredList('hook-form', 'hook-table', {
+    load: async (query) => { const { deliveries, ...rest } = await call('GET', withQuery('/webhooks/deliveries', query)); return { items: deliveries, ...rest }; },
+    columns: ['Created', 'Target', 'Status', 'Last Answer', 'Next Attempt', 'Actions'],
+    row: (d) => {
+      const last = d.attempts[d.attempts.length - 1];
+      return [timeHtml(d.created_at), escHtml(d.target), badge(d.status), escHtml(last ? last.status_code ?? last.error : '-'), timeHtml(d.next_attempt_at), actionButtons(d.id, { view: 'View', redeliver: 'Send Again' })];
+    },
+    empty: 'No deliveries match.',
+    actions: {
+      view: (id) => show(byId('hook-detail'), async () => jsonBlock(await call('GET', path(id)), 'delivery')),
+      redeliver: (id) => call('POST', path(id) + '/redeliver'),
+    },
+  });
+
+  onSubmit(byId('hook-test-form'), byId('hook-test-result'), async (body) => {
+    const { delivered, status_code, error, duration_ms } = await call('POST', '/webhooks/test', body);
+    const answer = status_code ? `The receiver answered ${status_code} in ${Math.round(duration_ms)} ms.` : error;
+    return delivered ? `<p class="field-desc">${badge('delivered')} ${escHtml(answer)}</p>` : errorBox(answer);
+  });
+};
+
 pages.proxies = async function() {
-  const $ = document.getElementById('main');
+  const $ = byId('main');
   const header = pageHeader('Proxies', 'Proxy pool health and statistics.');
   $.innerHTML = header + '<div class="spinner"></div>';
 
@@ -962,42 +1408,31 @@ pages.proxies = async function() {
     return;
   }
 
-  let statsHtml = '';
-  if (stats) {
-    statsHtml = '<div class="cards">';
-    if (stats.total != null) statsHtml += card('Total', escHtml(stats.total));
-    if (stats.active != null) statsHtml += card('Healthy', escHtml(stats.active), 'color:var(--green)');
-    if (stats.evicted != null) statsHtml += card('Unhealthy', escHtml(stats.evicted), 'color:var(--red)');
-    if (stats.policy) statsHtml += card('Policy', escHtml(stats.policy), 'font-size:0.9rem');
-    if (stats.avg_speed) statsHtml += card('Avg Speed', `${Math.round(stats.avg_speed * 1000)}ms`);
-    statsHtml += '</div>';
-  }
-
-  let tableHtml = '';
-  if (Array.isArray(proxies) && proxies.length > 0) {
-    tableHtml = '<div class="table-wrap"><table><thead><tr><th>Proxy</th><th>Health</th><th>Speed</th><th>Success</th><th>Timeouts</th><th>Failures</th></tr></thead><tbody>';
-    for (const p of proxies) {
-      let masked = p.url;
-      try { const u = new URL(p.url); const usr = u.username ? u.username.slice(0,3) + '***@' : ''; masked = u.protocol + '//' + usr + u.hostname + ':' + (u.port || '-'); } catch {}
-      const total = (p.succeed||0) + (p.timeouts||0) + (p.failures||0);
-      const rate = total > 0 ? ((p.succeed/total)*100).toFixed(0) + '%' : '-';
-      tableHtml += `<tr><td class="mono">${escHtml(masked)}</td><td>${badge(p.ok ? 'ok' : 'unhealthy')}</td><td class="mono">${p.speed ? Math.round(p.speed * 1000) + 'ms' : '-'}</td><td class="mono">${rate}</td><td class="mono">${escHtml(p.timeouts ?? 0)}</td><td class="mono">${escHtml(p.failures ?? 0)}</td></tr>`;
-    }
-    tableHtml += '</tbody></table></div>';
-  } else {
-    tableHtml = '<div class="empty">No proxies configured. Add proxies via the API or environment variables.</div>';
-  }
+  const cards = [
+    stats.total != null && card('Total', escHtml(stats.total)),
+    stats.active != null && card('Healthy', escHtml(stats.active), 'color:var(--green)'),
+    stats.evicted != null && card('Unhealthy', escHtml(stats.evicted), 'color:var(--red)'),
+    stats.policy && card('Policy', escHtml(stats.policy), 'font-size:0.9rem'),
+    stats.avg_speed && card('Avg Speed', `${Math.round(stats.avg_speed * 1000)}ms`),
+  ];
+  const mono = (text) => `<span class="mono">${escHtml(text)}</span>`;
+  const rows = (proxies || []).map(p => {
+    let masked = p.url;
+    try { const u = new URL(p.url); masked = `${u.protocol}//${u.username ? u.username.slice(0, 3) + '***@' : ''}${u.hostname}:${u.port || '-'}`; } catch {}
+    const total = (p.succeed || 0) + (p.timeouts || 0) + (p.failures || 0);
+    return [mono(masked), badge(p.ok ? 'ok' : 'unhealthy'), mono(p.speed ? Math.round(p.speed * 1000) + 'ms' : '-'), mono(total ? ((p.succeed / total) * 100).toFixed(0) + '%' : '-'), mono(p.timeouts ?? 0), mono(p.failures ?? 0)];
+  });
 
   $.innerHTML = `
     ${header}
-    ${statsHtml}${tableHtml}
+    <div class="cards">${cards.filter(Boolean).join('')}</div>
+    ${rows.length ? tableHtml(['Proxy', 'Health', 'Speed', 'Success', 'Timeouts', 'Failures'], rows) : '<div class="empty">No proxies configured. Add proxies via the API or environment variables.</div>'}
     <div class="form-actions"><button class="btn" onclick="pages.proxies()">Refresh</button></div>`;
 };
 
 pages.settings = function() {
   const { url, key } = getSettings();
-  const $ = document.getElementById('main');
-  $.innerHTML = `
+  byId('main').innerHTML = `
     ${pageHeader('Settings', 'Configure your API connection.')}
     <div style="max-width:500px">
       <div class="field"><label class="field-label">API URL</label><p class="field-desc">The base URL of your Pawgrab API server.</p><input class="input" id="set-url" value="${escHtml(url)}" placeholder="http://localhost:8000"></div>
@@ -1012,27 +1447,27 @@ pages.settings = function() {
       <div id="set-result"></div>
     </div>`;
 
-  document.getElementById('set-toggle').addEventListener('click', function() {
-    const inp = document.getElementById('set-key');
+  byId('set-toggle').addEventListener('click', function() {
+    const inp = byId('set-key');
     const show = inp.type === 'password';
     inp.type = show ? 'text' : 'password';
     this.textContent = show ? 'Hide' : 'Show';
   });
 
-  document.getElementById('set-save').addEventListener('click', () => {
-    localStorage.setItem('pawgrab_api_url', document.getElementById('set-url').value.replace(/\/+$/, ''));
-    sessionStorage.setItem('pawgrab_api_key', document.getElementById('set-key').value.trim());
+  byId('set-save').addEventListener('click', () => {
+    localStorage.setItem('pawgrab_api_url', byId('set-url').value.replace(/\/+$/, ''));
+    sessionStorage.setItem('pawgrab_api_key', byId('set-key').value.trim());
     startHealthPoll();
-    const btn = document.getElementById('set-save');
+    const btn = byId('set-save');
     btn.textContent = 'Saved'; setTimeout(() => btn.textContent = 'Save', 2000);
   });
 
-  document.getElementById('set-test').addEventListener('click', async () => {
-    const btn = document.getElementById('set-test');
-    const out = document.getElementById('set-result');
+  byId('set-test').addEventListener('click', async () => {
+    const btn = byId('set-test');
+    const out = byId('set-result');
     setButton(btn, 'Testing...', true);
-    const testUrl = document.getElementById('set-url').value.replace(/\/+$/, '');
-    const testKey = document.getElementById('set-key').value.trim();
+    const testUrl = byId('set-url').value.replace(/\/+$/, '');
+    const testKey = byId('set-key').value.trim();
     try {
       const data = await (await fetch(testUrl + '/health')).json();
       const res = await fetch(testUrl + '/health/capabilities', { headers: apiHeaders(testKey) });
