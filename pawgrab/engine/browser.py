@@ -13,11 +13,13 @@ import structlog
 from patchright.async_api import Browser, BrowserContext, Page, async_playwright
 
 from pawgrab.config import settings
+from pawgrab.engine import access
 from pawgrab.engine.antibot import ACCEPT_HTML
 from pawgrab.engine.egress import EgressFilter
+from pawgrab.engine.emulation import chrome_major, client_hints, fill_script
 from pawgrab.engine.fingerprint import build_profile
 from pawgrab.engine.geoip import resolve_proxy_geo
-from pawgrab.utils.url_safety import SSRFError, assert_public_peer, assert_public_url, guards_private_addresses, site_of
+from pawgrab.utils.url_safety import SSRFError, assert_allowed_target, assert_public_peer, assert_public_url, guards_private_addresses, site_of
 
 logger = structlog.get_logger()
 
@@ -40,6 +42,15 @@ def _proxy_settings(proxy_url: str) -> dict[str, str]:
     return {"server": f"{parsed.scheme}://{host}", "username": unquote(parsed.username), "password": unquote(parsed.password or "")}
 
 
+def _assert_allowed_chain(response) -> None:
+    """Check every redirect hop of a navigation against the domain limits of the caller's key."""
+    key = access.current()
+    request = response.request if response is not None and key is not None and key.limits_domains else None
+    while request is not None:
+        assert_allowed_target(request.url)
+        request = request.redirected_from
+
+
 async def goto_public(page, url: str, **kwargs):
     """``page.goto`` that reports a redirect refused by the egress filter as SSRFError."""
     hops = [url]
@@ -50,13 +61,15 @@ async def goto_public(page, url: str, **kwargs):
 
     page.on("request", _on_request)
     try:
-        return await page.goto(url, **kwargs)
+        response = await page.goto(url, **kwargs)
     except Exception as exc:
         if "ERR_SOCKS" in str(exc):
             await assert_public_url(hops[-1])
         raise
     finally:
         page.remove_listener("request", _on_request)
+    _assert_allowed_chain(response)
+    return response
 
 
 async def assert_public_server(response, url: str) -> None:
@@ -67,6 +80,15 @@ async def assert_public_server(response, url: str) -> None:
         return
     if isinstance(addr, dict):
         assert_public_peer(addr.get("ipAddress"), url)
+
+
+async def reached_state(page, state: str, timeout: int) -> bool:
+    """Wait for a load state; False when the page did not reach it in time."""
+    try:
+        await page.wait_for_load_state(state, timeout=timeout)
+    except Exception:
+        return False
+    return True
 
 
 async def close_quietly(closable) -> None:
@@ -470,19 +492,13 @@ def _strip_section(script: str, tag: str) -> str:
     return pattern.sub("", script)
 
 
-def _chrome_major(user_agent: str) -> str:
-    """Major version of the Chrome a user agent claims to be."""
-    m = re.search(r"Chrome/(\d+)", user_agent)
-    return m.group(1) if m else "136"
-
-
 def _build_evasion_script(browser_type: str = "chromium", profile=None) -> str:
     """Fingerprint evasion JS whose values agree with a profile.
     @param browser_type str - chromium gets canvas and WebRTC protection from its launch flags instead
     @param profile FingerprintProfile - random when omitted
     """
     profile = profile or build_profile()
-    is_mac = profile.platform == "MacIntel"
+    is_mac = profile.vendor.startswith("Apple")
     values = {
         "RENDERER": profile.webgl_renderer,
         "HARDWARE_CONCURRENCY": profile.hardware_concurrency,
@@ -497,14 +513,12 @@ def _build_evasion_script(browser_type: str = "chromium", profile=None) -> str:
         "SCREEN_Y": 25 if is_mac else 0,
         "AVAIL_DY": 25 if is_mac else 40,
         "AVAIL_TOP": 25 if is_mac else 0,
-        "CHROME_MAJOR": _chrome_major(profile.user_agent),
+        "CHROME_MAJOR": chrome_major(profile.user_agent),
         "MAX_TOUCH": profile.max_touch_points,
-        "GPU_VENDOR_LC": "apple" if is_mac else "nvidia",
+        "GPU_VENDOR_LC": "apple" if is_mac else profile.webgl_vendor.lower() if profile.max_touch_points else "nvidia",
         "GPU_ARCH": re.sub(r"[^a-z0-9]+", "-", profile.webgl_renderer.lower()).strip("-"),
     }
-    script = _FINGERPRINT_EVASION_JS
-    for name, value in values.items():
-        script = script.replace(f"__{name}__", str(value))
+    script = fill_script(_FINGERPRINT_EVASION_JS, **values)
     script = _strip_section(script, "CHROME_ONLY" if is_mac else "SAFARI_ONLY")
     if browser_type == "chromium":
         script = _strip_section(script, "CANVAS_NOISE")
@@ -673,7 +687,7 @@ async def _request_is_public(req) -> bool:
     if _public_hosts.get(host, 0.0) > now:
         return True
     try:
-        await assert_public_url(req.url)
+        await assert_public_url(req.url, target=False)
     except SSRFError:
         return False
     if len(_public_hosts) >= 2000:
@@ -683,6 +697,65 @@ async def _request_is_public(req) -> bool:
 
 
 _CF_CHALLENGE_RE = re.compile(r"^https?://challenges\.cloudflare\.com/cdn-cgi/challenge-platform/.*")
+
+
+def frame_allowed(url: str) -> bool:
+    """Whether a page may show a frame to the caller's key; challenge widgets always may."""
+    return bool(_CF_CHALLENGE_RE.match(url)) or access.allows(url)
+
+
+async def assert_public_page(page, response=None) -> None:
+    """Refuse a page that ended up on a private address, or shows a frame from one.
+    @param response Response - its server is checked too; leave it out when a proxy is the peer
+    """
+    frames = getattr(page, "frames", None)
+    urls = (page.url, *(frame.url for frame in frames)) if isinstance(frames, list) else (page.url,)
+    for shown in {url for url in urls if isinstance(url, str) and url.startswith(("http://", "https://"))}:
+        await assert_public_url(shown, target=shown == page.url or not frame_allowed(shown))
+    if response is not None:
+        await assert_public_server(response, page.url)
+
+
+class KeyRequestGuard:
+    def __init__(self, target):
+        """Keep a page's frames, and once the caller has run a script in it everything it loads, within the domain limits of the caller's key."""
+        self.target = target
+        self._key = access.current()
+        self._scripted = False
+
+    @classmethod
+    async def attach(cls, page, *, private: bool) -> KeyRequestGuard | None:
+        """Guard a page; None when the caller has no domain limits.
+        @param private bool - the page's context is the caller's own, so guard its popups too
+        """
+        if access.domain_limits() is None:
+            return None
+        guard = cls(page.context if private else page)
+        await guard.target.route("**/*", guard.handle)
+        return guard
+
+    def before_actions(self, actions: list) -> None:
+        self._scripted = self._scripted or any(action.type == "execute_js" for action in actions)
+
+    def _refuses(self, request) -> bool:
+        if not request.url.startswith(("http://", "https://")):
+            return False
+        with access.acting_as(self._key):
+            if frame_allowed(request.url):
+                return False
+        if not request.is_navigation_request():
+            return self._scripted
+        try:
+            return request.frame.parent_frame is not None
+        except Exception:
+            return False
+
+    async def handle(self, route, request=None) -> None:
+        """Route handler that drops refused requests and leaves the rest to the other handlers."""
+        if self._refuses(route.request):
+            await route.abort()
+        else:
+            await route.fallback()
 
 
 def _detect_cloudflare(html: str) -> str | None:
@@ -725,10 +798,7 @@ async def solve_cloudflare(page, *, max_retries: int = 2, max_seconds: float | N
     def _expired() -> bool:
         return deadline is not None and time.monotonic() > deadline
 
-    try:
-        await page.wait_for_load_state("networkidle", timeout=5_000)
-    except Exception:
-        pass
+    await reached_state(page, "networkidle", 5_000)
     cf_type = _detect_cloudflare(await _cf_page_content(page))
     if cf_type is None:
         return False
@@ -792,10 +862,7 @@ async def solve_cloudflare(page, *, max_retries: int = 2, max_seconds: float | N
                 await human_click(page, x, y)
             else:
                 await page.mouse.click(x, y, delay=random.randint(100, 200), button="left")
-            try:
-                await page.wait_for_load_state("networkidle", timeout=10_000)
-            except Exception:
-                pass
+            await reached_state(page, "networkidle", 10_000)
             if cf_type != "embedded_turnstile":
                 for _ in range(100):
                     if await _cf_is_solved(page):
@@ -923,10 +990,7 @@ class BrowserPool:
         viewport = dict(profile.viewport)
         extra = {"Accept": ACCEPT_HTML, "Accept-Language": place.accept_language}
         if profile.platform == "Win32":
-            chrome_v = _chrome_major(profile.user_agent)
-            extra["sec-ch-ua"] = f'"Not A(Brand";v="8", "Chromium";v="{chrome_v}", "Google Chrome";v="{chrome_v}"'
-            extra["sec-ch-ua-mobile"] = "?0"
-            extra["sec-ch-ua-platform"] = '"Windows"'
+            extra |= client_hints(profile.user_agent, "Windows")
         kwargs: dict = dict(
             user_agent=profile.user_agent,
             locale=place.locale,
@@ -954,25 +1018,21 @@ class BrowserPool:
             }
         return kwargs
 
-    async def _new_stealth_page(
-        self,
-        proxy_url: str | None = None,
-        geolocation: dict[str, float] | None = None,
-    ) -> Page:
-        """Open a page in the shared context, or in one of its own when a proxy is given."""
-        if proxy_url:
-            return await self.new_isolated_page(proxy_url=proxy_url, geolocation=geolocation)
+    async def _new_stealth_page(self) -> Page:
+        """Open a page in the shared context, or in one of its own when there is none."""
         if self._persistent_ctx is not None:
             return await self._persistent_ctx.new_page()
         assert self._browser is not None
         profile = build_profile(settings.fingerprint_seed or None)
-        return await self._page_in_new_context(self._browser, self._context_kwargs(geolocation=geolocation, profile=profile), profile)
+        return await self._page_in_new_context(self._browser, self._context_kwargs(profile=profile), profile)
 
-    async def _page_in_new_context(self, browser: Browser, ctx_kwargs: dict, profile) -> Page:
+    async def _page_in_new_context(self, browser: Browser, ctx_kwargs: dict, profile, extra_script: str | None = None) -> Page:
         """Open a page in its own context, closing the context if the setup is interrupted."""
         ctx = await browser.new_context(**ctx_kwargs)
         try:
             await self._prepare_context(ctx, profile)
+            if extra_script and settings.stealth_mode:
+                await ctx.add_init_script(extra_script)
             return await ctx.new_page()
         except BaseException:
             await close_quietly(ctx)
@@ -1106,13 +1166,15 @@ class BrowserPool:
         geolocation: dict[str, float] | None = None,
     ) -> Page:
         await self._close_page(old_page)
-        return await self._new_stealth_page(proxy_url=proxy_url, geolocation=geolocation)
+        return await self.new_isolated_page(proxy_url=proxy_url, geolocation=geolocation)
 
     async def new_isolated_page(
         self,
         *,
         proxy_url: str | None = None,
         geolocation: dict[str, float] | None = None,
+        storage_state: dict | None = None,
+        emulation=None,
     ) -> Page:
         """Open a page in a fresh context, so caller cookies never reach the shared jar; free it with release_isolated_page."""
         browser = await self._ensure_proxy_browser()
@@ -1121,8 +1183,15 @@ class BrowserPool:
             logger.warning("browser_cdp_proxy_ignored", endpoint=_redact_endpoint(self._cdp_url))
             proxy_url = None
         geo = await resolve_proxy_geo(proxy_url) if proxy_url else None
+        original = profile
+        profile = emulation.identity(profile) if emulation else profile
         ctx_kwargs = self._context_kwargs(proxy_url=proxy_url, geolocation=geolocation, profile=profile, geo=geo)
-        return await self._page_in_new_context(browser, ctx_kwargs, profile)
+        if storage_state:
+            ctx_kwargs["storage_state"] = storage_state
+        if emulation:
+            ctx_kwargs |= emulation.context_options(original, browser_type=self._browser_type)
+            ctx_kwargs["extra_http_headers"] |= emulation.client_hints(profile)
+        return await self._page_in_new_context(browser, ctx_kwargs, profile, emulation.init_script(original) if emulation else None)
 
     async def release_isolated_page(self, page: Page) -> None:
         """Close an isolated page together with its context."""
@@ -1130,20 +1199,10 @@ class BrowserPool:
 
     async def _mint_page(self) -> Page:
         """Open a page on demand when the pool has none to give."""
-        if self._persistent_ctx is not None:
-            try:
-                page = await self._persistent_ctx.new_page()
-                self._degraded = False
-                return page
-            except Exception:
-                pass
         try:
             page = await self._new_stealth_page()
-            self._degraded = False
-            return page
         except Exception:
-            pass
-        page = await self.new_isolated_page()
+            page = await self.new_isolated_page()
         self._degraded = False
         return page
 
@@ -1162,8 +1221,7 @@ class BrowserPool:
         except TimeoutError:
             logger.warning("browser_pool_acquire_timeout_minting_page")
             page = await self._mint_page()
-        elapsed_ms = (time.monotonic() - t0) * 1000
-        self.metrics.record_acquire(elapsed_ms)
+        self.metrics.record_acquire((time.monotonic() - t0) * 1000)
         return page
 
     async def _recycle_page(self, page: Page) -> Page | None:
@@ -1201,24 +1259,15 @@ class BrowserPool:
             await self._pages.put(recycled)
             return
         await self._close_page(page)
-        new_page = None
-        try:
-            new_page = await self._new_stealth_page()
-            self.metrics.total_cold_creates += 1
-        except Exception:
-            logger.warning("stealth_page_creation_failed")
+        for _ in range(2):
             try:
-                if self._persistent_ctx is not None:
-                    new_page = await self._persistent_ctx.new_page()
-                elif self._browser is not None:
-                    ctx = await self._browser.new_context()
-                    new_page = await ctx.new_page()
+                await self._pages.put(await self._new_stealth_page())
                 self.metrics.total_cold_creates += 1
-            except Exception:
-                logger.error("page_creation_failed_pool_degraded")
-                self._degraded = True
-        if new_page is not None:
-            await self._pages.put(new_page)
+                return
+            except Exception as exc:
+                logger.warning("page_creation_failed", error=str(exc))
+        logger.error("page_creation_failed_pool_degraded")
+        self._degraded = True
 
     async def acquire_session_page(self, session_id: str, proxy_url: str | None = None) -> Page:
         """Open a page in the session's own context.
@@ -1307,9 +1356,7 @@ class BrowserPool:
         self._session_last_used.pop(session_id, None)
         if ctx:
             await close_quietly(ctx)
-        data_dir = self._session_dirs.pop(session_id, None)
-        if data_dir:
-            shutil.rmtree(data_dir, ignore_errors=True)
+        shutil.rmtree(self._session_dirs.pop(session_id, ""), ignore_errors=True)
         logger.info("session_context_closed", session_id=session_id)
 
     async def start_trace(self, context: BrowserContext, *, name: str = "trace") -> None:

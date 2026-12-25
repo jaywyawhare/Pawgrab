@@ -9,6 +9,7 @@ from curl_cffi.requests import AsyncSession
 from protego import Protego
 
 from pawgrab.config import settings
+from pawgrab.engine import access
 from pawgrab.utils.url import get_base_url
 from pawgrab.utils.url_safety import get_public
 
@@ -20,6 +21,7 @@ _cache: dict[str, tuple[Protego | None, float, bool]] = {}
 _cache_lock = asyncio.Lock()
 _inflight: dict[str, asyncio.Task[Protego | None]] = {}
 _MAX_ROBOTS_BYTES = 5 * 1024 * 1024
+_MAX_PARSED_CHARS = 500 * 1024
 
 
 async def is_allowed(url: str) -> bool:
@@ -61,13 +63,19 @@ async def _fetch_and_cache(base: str) -> Protego | None:
 _DENY_ALL = "User-agent: *\nDisallow: /"
 
 
+def _parse(text: str) -> Protego:
+    """Parse whole lines up to the size that RFC 9309 asks crawlers to read."""
+    return Protego.parse(text if len(text) <= _MAX_PARSED_CHARS else text[:_MAX_PARSED_CHARS].rpartition("\n")[0])
+
+
 async def _fetch_robots(base_url: str) -> Protego | None:
     robots_url = f"{base_url}/robots.txt"
     try:
         async with AsyncSession(impersonate="safari184", curl_options={CurlOpt.MAXFILESIZE_LARGE: _MAX_ROBOTS_BYTES}) as session:
-            resp = await get_public(session, robots_url, timeout=settings.robots_fetch_timeout)
+            with access.acting_as(None):
+                resp = await get_public(session, robots_url, timeout=settings.robots_fetch_timeout)
         if resp.status_code == 200:
-            return Protego.parse(resp.text)
+            return await asyncio.to_thread(_parse, resp.text)
         if resp.status_code < 500:
             return None
     except Exception:

@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 
 import structlog
 
 from pawgrab.config import settings
+from pawgrab.engine import access
 from pawgrab.engine.humanize import human_click, human_type
 from pawgrab.models.scrape import ActionType
+from pawgrab.utils.url_safety import assert_allowed_target
 
 logger = structlog.get_logger()
+_MAY_NAVIGATE = frozenset({ActionType.CLICK, ActionType.EXECUTE_JS, ActionType.PRESS_KEY, ActionType.SELECT, ActionType.SUBMIT_FORM})
+_NAVIGATION_GRACE_S = 0.15
 
 
 async def _evaluate_js(page, script: str):
@@ -22,16 +27,93 @@ async def _evaluate_js(page, script: str):
     return await page.evaluate(f"(async () => {{ {script}\n }})()")
 
 
+@contextlib.contextmanager
+def _visited_pages(page):
+    """Collect every address the page shows, including those it leaves again, if the caller's key limits domains."""
+    visited: list[str] = []
+    if access.domain_limits() is None:
+        yield visited
+        return
+
+    def _on_navigated(frame):
+        if frame.parent_frame is None:
+            visited.append(frame.url)
+
+    visited.append(page.url)
+    page.on("framenavigated", _on_navigated)
+    try:
+        yield visited
+    finally:
+        page.remove_listener("framenavigated", _on_navigated)
+
+
+class _Navigation:
+    def __init__(self, page) -> None:
+        self._page = page
+        self._request = None
+        self._settled = asyncio.Event()
+        self._listeners = {"request": self._started, "requestfailed": self._failed, "framenavigated": self._committed}
+
+    def __enter__(self):
+        for event, listener in self._listeners.items():
+            self._page.on(event, listener)
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        for event, listener in self._listeners.items():
+            self._page.remove_listener(event, listener)
+
+    def _started(self, request) -> None:
+        if request.is_navigation_request() and request.frame.parent_frame is None:
+            self._request = request
+            self._settled.clear()
+
+    def _failed(self, request) -> None:
+        if request is self._request:
+            self._request = None
+            self._settled.set()
+
+    def _committed(self, frame) -> None:
+        if frame.parent_frame is None:
+            self._request = None
+            self._settled.set()
+
+    async def settle(self, timeout: int) -> None:
+        """Wait for the document that the last action asked for, if it asked for one."""
+        await asyncio.sleep(min(_NAVIGATION_GRACE_S, timeout / 1000))
+        if self._request is None and not self._settled.is_set():
+            return
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(timeout / 1000):
+                await self._settled.wait()
+                self._settled.clear()
+                await self._page.wait_for_load_state("domcontentloaded")
+
+
+def _assert_allowed(visited: list[str]) -> None:
+    for url in visited:
+        if url.startswith(("http://", "https://")):
+            assert_allowed_target(url)
+
+
 async def run_actions(page: object, actions: list, timeout: int) -> list[str]:
-    """Execute page actions in order.
+    """Execute page actions in order; raises DomainNotAllowedError if they lead to a page the caller's key may not read.
     @param timeout int - milliseconds for the whole list; actions after the deadline are skipped
     @return list[str] - warnings
     """
+    with _visited_pages(page) as visited, _Navigation(page) as navigation:
+        warnings = await _run_actions(page, actions, timeout, visited, navigation)
+        _assert_allowed(visited)
+    return warnings
+
+
+async def _run_actions(page: object, actions: list, timeout: int, visited: list[str], navigation: _Navigation) -> list[str]:
     warnings: list[str] = []
     deadline = time.monotonic() + timeout / 1000
     share = max(timeout // (len(actions) + 1), 5_000)
     humanize = settings.humanize_interactions
     for i, action in enumerate(actions):
+        _assert_allowed(visited)
         left = int((deadline - time.monotonic()) * 1000)
         if left <= 0:
             warnings.append(f"Skipped {len(actions) - i} action(s) from action {i} ({action.type.value}): the {timeout} ms timeout was reached")
@@ -100,4 +182,6 @@ async def run_actions(page: object, actions: list, timeout: int) -> list[str]:
         except Exception as exc:
             logger.warning("action_failed", action=action.type.value, index=i, error=str(exc))
             warnings.append(f"Action {i} ({action.type.value}) failed: {exc}")
+        if action.type in _MAY_NAVIGATE and (left := int((deadline - time.monotonic()) * 1000)) > 0:
+            await navigation.settle(min(share, left))
     return warnings
