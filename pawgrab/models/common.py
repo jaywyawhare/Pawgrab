@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 import soupsieve
 from pydantic import AfterValidator, BaseModel, Field
@@ -14,6 +14,7 @@ def _check_selector(value: str) -> str:
 
 
 CssSelector = Annotated[str, AfterValidator(_check_selector)]
+TimeRange = Literal["day", "week", "month", "year"]
 
 
 class OutputFormat(StrEnum):
@@ -23,6 +24,11 @@ class OutputFormat(StrEnum):
     JSON = "json"
     CSV = "csv"
     XML = "xml"
+
+    @property
+    def field(self) -> str:
+        """Name of the response field that holds this format."""
+        return f"{self}_data" if self in (OutputFormat.JSON, OutputFormat.CSV, OutputFormat.XML) else self.value
 
 
 class JobStatus(StrEnum):
@@ -48,6 +54,8 @@ class PaginatedJobResult(BaseModel):
     limit: int | None = Field(default=None, description="Results per page")
     total_results: int | None = Field(default=None, description="Total number of result entries stored")
     has_next: bool | None = Field(default=None, description="Whether more result pages are available")
+    error_count: int = Field(default=0, description="Number of entries in the job's error list")
+    stop_reason: str | None = Field(default=None, description="Limit that ended the job early: max_pages, max_duration or result_size")
 
 
 class ErrorResponse(BaseModel):
@@ -67,3 +75,32 @@ QUEUE_RESPONSES = {
     429: {"model": ErrorResponse, "description": "Rate limit exceeded"},
     503: {"model": ErrorResponse, "description": "Queue service unavailable"},
 }
+
+
+class WebhookEvent(StrEnum):
+    STARTED = "started"
+    PAGE = "page"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+WebhookEvents = Annotated[list[WebhookEvent], Field(min_length=1, max_length=5)]
+
+
+class JobError(BaseModel):
+    url: str
+    error: str
+    code: str = Field(description="Machine-readable error code, e.g. robots_blocked, timeout or fetch_failed")
+    status_code: int | None = Field(default=None, description="HTTP status the page answered with, when known")
+    at: int = Field(description="Unix time of the failure")
+
+
+class JobErrorsResponse(BaseModel):
+    job_id: str
+    status: JobStatus
+    errors: list[JobError] = []
+    total: int = Field(default=0, description="Number of stored errors")
+    page: int
+    limit: int
+    has_next: bool

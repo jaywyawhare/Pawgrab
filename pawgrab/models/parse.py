@@ -1,11 +1,12 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from .common import CssSelector, OutputFormat
+from .page_outputs import PageOutputOptions, PageOutputs
 
 
-class ParseRequest(BaseModel):
+class ParseRequest(PageOutputOptions):
     html: str = Field(..., min_length=1, max_length=5_000_000, description="Raw HTML to parse (no fetch)")
     url: str | None = Field(default=None, max_length=2048, description="Source URL, used for metadata and relative-link resolution")
     formats: list[OutputFormat] = Field(default=[OutputFormat.MARKDOWN], description="Output formats to return")
@@ -17,7 +18,7 @@ class ParseRequest(BaseModel):
     content_filter_query: str | None = Field(default=None, description="Query string for BM25 content filter")
 
 
-class ParseResponse(BaseModel):
+class ParseResponse(PageOutputs):
     success: bool
     warnings: list[str] = Field(default_factory=list, description="Options that did not apply as asked")
     markdown: str | None = None

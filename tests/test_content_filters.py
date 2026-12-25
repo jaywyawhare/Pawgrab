@@ -1,4 +1,4 @@
-from pawgrab.engine.cleaner import _apply_selectors, _apply_word_count_threshold
+from pawgrab.engine.cleaner import _apply_word_count_threshold, apply_selectors
 from pawgrab.engine.filters import BM25ContentFilter, PruningContentFilter
 
 
@@ -73,20 +73,20 @@ class TestBM25ContentFilter:
 class TestCleanerPreprocessing:
     def test_excluded_tags(self):
         html = "<html><body><nav>nav</nav><p>content</p><footer>foot</footer></body></html>"
-        result, _ = _apply_selectors(html, excluded_tags=["nav", "footer"], excluded_selector=None, css_selector=None)
+        result, _ = apply_selectors(html, excluded_tags=["nav", "footer"], excluded_selector=None, css_selector=None)
         assert "<nav>" not in result
         assert "<footer>" not in result
         assert "content" in result
 
     def test_excluded_selector(self):
         html = '<html><body><div class="ads">ad</div><p>real</p></body></html>'
-        result, _ = _apply_selectors(html, excluded_tags=None, excluded_selector=".ads", css_selector=None)
+        result, _ = apply_selectors(html, excluded_tags=None, excluded_selector=".ads", css_selector=None)
         assert "ad" not in result
         assert "real" in result
 
     def test_css_scoping(self):
         html = '<html><body><div class="main"><p>keep</p></div><div class="extra"><p>remove</p></div></body></html>'
-        result, _ = _apply_selectors(html, excluded_tags=None, excluded_selector=None, css_selector=".main")
+        result, _ = apply_selectors(html, excluded_tags=None, excluded_selector=None, css_selector=".main")
         assert "keep" in result
         assert "remove" not in result
 

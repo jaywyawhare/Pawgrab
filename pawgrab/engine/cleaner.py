@@ -31,7 +31,7 @@ from pawgrab.engine.content_regions import (
 from pawgrab.engine.filters import BM25ContentFilter, PruningContentFilter
 from pawgrab.engine.links import make_absolute, page_base
 from pawgrab.engine.mathml import has_math, normalize_math
-from pawgrab.utils.text import element_text, make_soup, parse_html
+from pawgrab.utils.text import drop_tags, element_text, make_soup, parse_html
 
 logger = structlog.get_logger()
 
@@ -128,11 +128,6 @@ def _link_text_length(el) -> int:
     return sum(len((a.text_content() or "").strip()) for a in el.iter("a"))
 
 
-def _drop_tags(tree, *tags: str) -> None:
-    for el in list(tree.iter(*tags)):
-        _drop(el)
-
-
 def _html_words(html: str) -> Counter[str]:
     return word_counts(unescape(_TAG_RE.sub(" ", html)))
 
@@ -212,7 +207,7 @@ def _jsonld_content_html(objects: list[dict], *, keys: tuple[str, ...] = _JSONLD
         best = unescape(best)
     if _MARKUP.search(best):
         root = parse_html(f"<div>{best}</div>")
-        _drop_tags(root, *_UNRENDERED_TAGS)
+        drop_tags(root, *_UNRENDERED_TAGS)
         return serialize_region(root)
     paras = [p.strip() for p in re.split(r"\n{2,}|\r\n\r\n", best) if p.strip()]
     return "<div>" + "".join(f"<p>{escape(p)}</p>" for p in paras) + "</div>"
@@ -283,7 +278,7 @@ _CAROUSEL_HEADING_RE = re.compile(
 
 def _strip_commerce_furniture(tree) -> None:
     """Remove form controls, theme config values and recommendation carousels."""
-    _drop_tags(tree, "select", "option", "datalist")
+    drop_tags(tree, "select", "option", "datalist")
     for el in list(tree.iter("dt", "dd")):
         if _CONFIG_VALUE_RE.fullmatch((el.text_content() or "").strip()):
             _drop(el)
@@ -609,7 +604,7 @@ def extract_content(
     base_url = page_base(page, url) if page is not None else url
     selector_match: SelectorMatch | None = None
     if excluded_tags or excluded_selector or css_selector:
-        html, selector_match = _apply_selectors(html, excluded_tags, excluded_selector, css_selector)
+        html, selector_match = apply_selectors(html, excluded_tags, excluded_selector, css_selector)
         page = _parse_or_none(html)
     content_html = ""
     if selector_match in ("exact", "relaxed") and page is not None:
@@ -675,7 +670,7 @@ def _read_metadata(tree) -> _Metadata:
 
 def _selected_html(tree) -> str:
     """Body of a caller-selected page without the markup that never renders."""
-    _drop_tags(tree, *_UNRENDERED_TAGS)
+    drop_tags(tree, *_UNRENDERED_TAGS)
     visible = deepcopy(tree)
     strip_hidden(visible)
     return _serialize_body(visible if visible.text_content().strip() else tree)
@@ -858,7 +853,7 @@ def selector_warning(css_selector: str | None, match: str | None) -> str | None:
     return None
 
 
-def _apply_selectors(html: str, excluded_tags: list[str] | None, excluded_selector: str | None, css_selector: str | None) -> tuple[str, SelectorMatch | None]:
+def apply_selectors(html: str, excluded_tags: list[str] | None, excluded_selector: str | None, css_selector: str | None) -> tuple[str, SelectorMatch | None]:
     """Remove excluded elements, then narrow to *css_selector*, reporting how it matched."""
     soup = make_soup(html)
     excluded = soup.find_all([tag.strip().lower() for tag in excluded_tags]) if excluded_tags else []

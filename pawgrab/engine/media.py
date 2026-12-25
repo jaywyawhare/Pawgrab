@@ -6,7 +6,7 @@ from typing import Any
 from pawgrab.engine.links import absolute_url, image_source, page_base
 from pawgrab.utils.text import inline_text, parse_html
 
-_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^"')\s]+))\s*\)""")
+_CSS_URL = re.compile(r"""url\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]+))\s*\)""")
 _EMBED_HOSTS = ("youtube", "youtu.be", "vimeo", "dailymotion", "wistia")
 _NOT_A_PAGE = ("#", "javascript:", "mailto:", "tel:", "data:")
 

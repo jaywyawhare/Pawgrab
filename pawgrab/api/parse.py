@@ -4,6 +4,8 @@ from fastapi import APIRouter
 
 from pawgrab.engine.cleaner import extract_content, selector_warning
 from pawgrab.engine.converter import convert
+from pawgrab.engine.markdown_trim import trim_markdown
+from pawgrab.engine.page_outputs import assign_outputs, read_page
 from pawgrab.models.common import ErrorResponse, OutputFormat
 from pawgrab.models.parse import ParseRequest, ParseResponse
 
@@ -35,19 +37,15 @@ def parse(req: ParseRequest):
             response.warnings.append(warning)
         for fmt in req.formats:
             converted = convert(cleaned.content_html, fmt, base_url=req.url or "")
-            match fmt:
-                case OutputFormat.MARKDOWN:
-                    response.markdown = converted
-                case OutputFormat.HTML:
-                    response.html = converted
-                case OutputFormat.TEXT:
-                    response.text = converted
-                case OutputFormat.JSON:
-                    response.json_data = orjson.loads(converted)
-                case OutputFormat.CSV:
-                    response.csv_data = converted
-                case OutputFormat.XML:
-                    response.xml_data = converted
+            if fmt == OutputFormat.MARKDOWN:
+                converted = trim_markdown(converted, links=req.include_links, images=req.include_images)
+            elif fmt == OutputFormat.JSON:
+                converted = orjson.loads(converted)
+            setattr(response, fmt.field, converted)
+        filters = {name: getattr(req, name) for name in ("excluded_tags", "excluded_selector", "css_selector")}
+        outputs, warnings = read_page(req.html, req.url or "", req, filters=filters)
+        assign_outputs(response, outputs)
+        response.warnings += warnings
         return response
     except Exception as exc:
         logger.warning("parse_failed", error=str(exc))
