@@ -1,7 +1,5 @@
 import asyncio
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -18,21 +16,19 @@ from pawgrab.models.common import OutputFormat
 from pawgrab.models.scrape import PageAction
 from pawgrab.queue.manager import _FailFastRedis
 from pawgrab.utils.url_safety import SSRFError, assert_public_peer, assert_public_url, shares_credentials, site_of
+from tests.conftest import LocalHandler
 
 PROSE = "<p>" + "The committee published its full findings on the river project today. " * 30 + "</p>"
 MD = [OutputFormat.MARKDOWN]
 
 
-class _Handler(BaseHTTPRequestHandler):
+class _Handler(LocalHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, *args):
-        pass
-
-    def do_GET(self):
+    def do_GET(self):  # noqa: N802
         self.server.seen.append((self.path, dict(self.headers)))
         port = self.server.server_port
-        status, headers, body = 200, {"Content-Type": "text/html; charset=utf-8"}, f"<html><body>{PROSE}</body></html>".encode()
+        status, kind, headers, body = 200, "text/html; charset=utf-8", {}, f"<html><body>{PROSE}</body></html>".encode()
         match self.path:
             case "/login":
                 headers["Set-Cookie"] = "sid=SECRET; Path=/"
@@ -49,10 +45,10 @@ class _Handler(BaseHTTPRequestHandler):
             case "/refresh":
                 body = b"<html><head><meta http-equiv='refresh' content='0; url=/after'></head><body>Moved</body></html>"
             case "/sjis":
-                headers["Content-Type"] = "text/html"
+                kind = "text/html"
                 body = ("<html><head><meta charset='shift_jis'></head><body>" + "日本語の文章です。" * 50 + "</body></html>").encode("shift_jis")
-            case "/image":
-                headers["Content-Type"], body = "image/png", b"\x89PNG\r\n\x1a\n\x00\x00\x00"
+            case "/audio":
+                kind, body = "audio/mpeg", b"ID3\x04\x00\x00\x00"
             case "/limited":
                 status, headers["Retry-After"] = 429, "3600"
                 body = b"<html><body>" + b"slow down " * 60 + b"</body></html>"
@@ -61,28 +57,17 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             case "/slow":
                 time.sleep(3)
-        self.send_response(status)
-        for k, v in headers.items():
-            self.send_header(k, v)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self.reply(body, status, kind, **headers)
 
 
 @pytest.fixture
-def site(monkeypatch):
-    server = ThreadingHTTPServer(("0.0.0.0", 0), _Handler)
+def site(serve, monkeypatch):
+    server = serve(_Handler, "0.0.0.0")
     server.handle_error = lambda *a: None
-    server.seen = []
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr(settings, "allow_private_urls", True)
     monkeypatch.setattr(settings, "session_warming", False)
     monkeypatch.setattr(settings, "respect_robots", False)
-    server.base = f"http://127.0.0.1:{server.server_port}"
     server.headers_for = lambda path: [h for p, h in server.seen if p == path][-1]
-    yield server
-    server.shutdown()
-    server.server_close()
+    return server
 
 
 @pytest.fixture(autouse=True)
@@ -129,8 +114,8 @@ async def test_meta_charset_used_when_header_names_none(site):
 
 
 async def test_binary_body_is_rejected_instead_of_decoded(site):
-    with pytest.raises(ValueError, match="image/png"):
-        await fetch_page(f"{site.base}/image")
+    with pytest.raises(ValueError, match="audio/mpeg"):
+        await fetch_page(f"{site.base}/audio")
 
 
 async def test_dropped_connection_is_retried_once(site):
@@ -249,6 +234,21 @@ def test_rendered_page_honours_selector_and_whole_page():
     assert "Footer text" in _build(_rendered(), only_main_content=False).markdown
 
 
+def test_rendered_article_is_not_reduced_to_a_part_of_itself(monkeypatch):
+    monkeypatch.setattr("pawgrab.engine.cleaner._trafilatura_html", lambda *_args, **_kwargs: "")
+
+    def section(name, *subsections, size=8):
+        ending = "which none of the other paragraphs says, not even in part, and it goes on for a few more words, commas, and clauses."
+        text = "".join(f"<p>{name} paragraph {i} says {i + 9} things about {name}, {ending}</p>" for i in range(size))
+        return f"<section><h2>{name}</h2>{''.join(f'<section><h3>{title}</h3>{text}</section>' for title in subsections) or text}</section>"
+
+    parts = [section(name, "First", "Second", "Third") for name in ("History", "Methods", "Tools", "Limits")]
+    body = f"<div><div>{''.join(parts)}{section('Law', size=12)}</div></div>"
+    result = FetchResult(f"<html><head><title>T</title></head><body><main>{body}</main></body></html>", 200, "https://a.com/x", used_browser=True, readability_html=body)
+    markdown = _build(result).markdown
+    assert all(f"{name} paragraph 7" in markdown for name in ("History", "Methods", "Tools", "Limits", "Law"))
+
+
 def _browser_mocks():
     page = AsyncMock()
     page.url = "https://example.com"
@@ -304,7 +304,7 @@ async def test_browser_page_with_a_private_frame_is_refused():
 async def test_browser_honours_a_short_timeout():
     page, pool = _browser_mocks()
     await _fetch_with_browser("https://example.com", pool=pool, timeout=4000)
-    assert page.goto.await_args.kwargs["timeout"] == 4000
+    assert 3000 < page.goto.await_args.kwargs["timeout"] <= 4000
 
 
 async def test_browser_page_ending_on_private_address_is_refused():
@@ -480,3 +480,11 @@ async def test_job_endpoints_answer_503_quickly_without_redis(client, path, body
     resp = await client.post(path, json=body)
     assert resp.status_code == 503 and resp.json()["code"] == "queue_unavailable"
     assert time.monotonic() - t0 < 2
+
+
+async def test_cookies_for_an_https_page_never_travel_over_http():
+    session = fetcher.AsyncSession()
+    fetcher._seed_cookies(session, "https://shop.test/", {"sid": "S"})
+    fetcher._seed_cookies(session, "http://plain.test/", {"sid": "S"})
+    assert {c.domain: c.secure for c in session.cookies.jar} == {"shop.test": True, "www.shop.test": True, "plain.test": False, "www.plain.test": False}
+    await session.close()

@@ -1,5 +1,7 @@
+import codecs
 import re
 from functools import partial
+from itertools import islice
 
 from bs4 import BeautifulSoup, CData, NavigableString, Tag
 from bs4.builder._lxml import LXMLTreeBuilder
@@ -7,6 +9,7 @@ from lxml import etree
 from lxml import html as lxml_html
 
 _XML_DECL = re.compile(r"^[\s\ufeff]*<\?xml[^>]*\?>", re.I)
+_NOT_CHARSETS = ("punycode", "idna", "unicode-escape", "raw-unicode-escape")
 _UNSPACED = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
 _WORD_CHAR = rf"[^\W_{_UNSPACED}]"
 _TOKEN = re.compile(rf"[{_UNSPACED}]|{_WORD_CHAR}+")
@@ -75,10 +78,12 @@ def element_lines(el: Tag) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def inline_text(el) -> str:
-    """element_text for an lxml element."""
+def inline_text(el, limit: int | None = None) -> str:
+    """element_text for an lxml element.
+    @param limit int - stop after this many steps through its nodes
+    """
     parts: list[str] = []
-    for event, node in etree.iterwalk(el, events=("start", "end", "comment", "pi")):
+    for event, node in islice(etree.iterwalk(el, events=("start", "end", "comment", "pi")), limit):
         is_element = isinstance(node.tag, str)
         if is_element and node.tag not in _INLINE:
             parts.append(" ")
@@ -87,6 +92,13 @@ def inline_text(el) -> str:
         if event != "start" and node is not el:
             parts.append(node.tail or "")
     return " ".join("".join(parts).split())
+
+
+def drop_tags(tree, *tags) -> None:
+    """Remove every element with one of these tags, but keep the text after it."""
+    for el in list(tree.iter(*tags)):
+        if el.getparent() is not None:
+            el.drop_tree()
 
 
 _INVISIBLE = ("script", "style", "noscript", "template", "svg")
@@ -100,9 +112,7 @@ def visible_text(html: str) -> str:
         tree = parse_html(html)
     except Exception:
         return ""
-    for el in list(tree.iter(*_INVISIBLE)):
-        if el.getparent() is not None:
-            el.drop_tree()
+    drop_tags(tree, *_INVISIBLE)
     return tree.text_content().strip()
 
 
@@ -117,3 +127,12 @@ def make_soup(html: str) -> BeautifulSoup:
         return BeautifulSoup(html, builder=_TreeBuilder)
     except Exception:
         return BeautifulSoup(html, "html.parser")
+
+
+def is_text_charset(name: str) -> bool:
+    """Whether a charset named by a page is one, not a Python codec such as punycode that can take minutes."""
+    try:
+        "".encode(name)
+        return codecs.lookup(name).name not in _NOT_CHARSETS
+    except (LookupError, ValueError):
+        return False

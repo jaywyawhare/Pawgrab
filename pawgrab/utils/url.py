@@ -1,6 +1,8 @@
 from functools import lru_cache
 from urllib.parse import urljoin, urlparse
 
+MAX_URL_CHARS = 2_083
+
 
 @lru_cache(maxsize=512)
 def get_domain(url: str) -> str:

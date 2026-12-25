@@ -4,14 +4,29 @@ import hashlib
 import hmac
 
 from fastapi import Request
+from fastapi.responses import JSONResponse
 
 from pawgrab.config import settings
+from pawgrab.exceptions import ErrorCode
+from pawgrab.models.common import ErrorResponse
 
 
 def bearer_token(request: Request) -> str:
     """The API key sent in the Authorization header, or an empty string."""
     value = request.headers.get("Authorization", "").strip()
     return value[7:].strip() if value[:7].lower() == "bearer " else value
+
+
+def log_path(request: Request) -> str:
+    """The request's path for logs, without the URL or query that shortcut paths carry."""
+    path = request.scope["path"]
+    return f"{path[:3]}..." if path.startswith(("/r/", "/s/")) else path
+
+
+def error_response(request: Request, status: int, code: ErrorCode, message: str, details: str | None = None, headers=None) -> JSONResponse:
+    """The standard error envelope."""
+    body = ErrorResponse(error=message, code=code.value, details=details, request_id=getattr(request.state, "request_id", None))
+    return JSONResponse(status_code=status, content=body.model_dump(), headers=headers)
 
 
 def is_api_key(token: str) -> bool:
