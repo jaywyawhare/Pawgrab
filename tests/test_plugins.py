@@ -7,7 +7,7 @@ import pytest
 from pawgrab.config import settings
 from pawgrab.engine import plugins as plugins_module
 from pawgrab.engine.fetcher import FetchResult
-from pawgrab.engine.hooks import HookManager
+from pawgrab.engine.hooks import ResultCapture
 from pawgrab.engine.plugins import PluginManager, load_plugins_from_config
 from pawgrab.engine.scrape_service import scrape_url
 
@@ -95,16 +95,10 @@ async def test_plugin_changes_the_scrape_result(manager):
 
 async def test_plugin_runs_before_the_hook_of_the_call(manager):
     """A per-call hook must not see, and hand out, what a plugin removes."""
-    seen = []
-
-    async def capture(*, result, **_):
-        seen.append(result.html)
-
-    hooks = HookManager()
-    hooks.register("after_fetch", capture)
+    hooks = ResultCapture()
     manager.register_plugin("redact", Redact())
     await _scrape(hooks=hooks)
-    assert len(seen) == 1 and "SECRET" not in seen[0]
+    assert hooks.result and "SECRET" not in hooks.result.html
 
 
 async def test_plugin_sees_the_error_of_a_failed_scrape(manager):

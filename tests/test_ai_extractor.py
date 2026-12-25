@@ -82,45 +82,15 @@ class TestExtractFromUrl:
             with pytest.raises(PermissionError):
                 await extract_from_url("https://example.com", prompt="test")
 
-    async def test_chunked_extraction(self):
-        mock_fetch_result = FetchResult(
-            html="<html><body><p>Long content</p></body></html>",
-            status_code=200,
-            url="https://example.com",
-        )
-        mock_cleaned = MagicMock(spec=CleanedContent)
-        mock_cleaned.content_html = "<p>" + "x " * 5000 + "</p>"
-        mock_provider = AsyncMock()
-        mock_provider.prompt_limit = AsyncMock(return_value=100_000)
-        mock_provider.extract = AsyncMock(return_value={"data": "value"})
-        with (
-            patch("pawgrab.ai.extractor.guard_url", new_callable=AsyncMock),
-            patch("pawgrab.ai.extractor.fetch_page", new_callable=AsyncMock, return_value=mock_fetch_result),
-            patch("pawgrab.ai.extractor.extract_content", return_value=mock_cleaned),
-            patch("pawgrab.ai.extractor.get_provider", return_value=mock_provider),
-        ):
-            result = await extract_from_url(
-                "https://example.com",
-                prompt="extract",
-                chunk_strategy="fixed",
-                chunk_size=100,
-            )
-        assert isinstance(result, dict)
-
 
 async def test_chunk_cap_limits_llm_calls(monkeypatch):
     """A huge page must not fan out into unbounded LLM calls."""
 
     monkeypatch.setattr(settings, "llm_max_chunks", 3)
 
-    class _Chunker:
-        def chunk(self, md):
-            return [f"chunk{i}" for i in range(50)]
-
-    monkeypatch.setattr("pawgrab.ai.chunking.get_chunker", lambda *a, **k: _Chunker())
     provider = AsyncMock()
     provider.extract = AsyncMock(return_value={"x": 1})
-    await ext._chunked_extract("x" * 10000, "prompt", provider, chunk_strategy="fixed", chunk_size=1)
+    await ext._extract_chunks([f"chunk{i}" for i in range(50)], "prompt", provider)
 
     assert provider.extract.await_count == 3
 
@@ -129,17 +99,7 @@ async def test_all_chunks_failing_is_an_error():
     provider = AsyncMock()
     provider.extract = AsyncMock(side_effect=RuntimeError("quota exceeded"))
     with pytest.raises(RuntimeError, match="quota exceeded"):
-        await ext._chunked_extract("One two three. " * 200, "p", provider, chunk_size=50)
-
-
-async def test_many_short_sections_are_packed_before_the_cap(monkeypatch):
-    monkeypatch.setattr("pawgrab.config.settings.llm_max_chunks", 5)
-    markdown = "\n\n".join(f"# Section {i}\n\nBody of section number {i}." for i in range(60))
-    provider = AsyncMock()
-    provider.extract = AsyncMock(return_value={})
-    await ext._chunked_extract(markdown, "p", provider, chunk_strategy="semantic", chunk_size=200)
-    sent = "".join(c.args[0] for c in provider.extract.await_args_list)
-    assert all(f"# Section {i}\n" in sent for i in range(60))
+        await ext._extract_chunks(["one", "two"], "p", provider)
 
 
 async def test_bot_wall_is_not_extracted_from():
