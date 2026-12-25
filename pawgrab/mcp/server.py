@@ -1,17 +1,8 @@
 from __future__ import annotations
 
-from pawgrab.mcp import client
+from importlib import import_module
 
-_TOOLS = (
-    client.scrape,
-    client.parse,
-    client.agent,
-    client.index_search,
-    client.search,
-    client.map_site,
-    client.crawl,
-    client.crawl_status,
-)
+from pawgrab import mcp
 
 
 def _server_class():
@@ -30,10 +21,14 @@ def _server_class():
         raise RuntimeError('MCP support requires the "mcp" extra: pip install "pawgrab[mcp]"') from exc
 
 
+def image_class():
+    """The image type of the installed MCP SDK, for tools that return a picture."""
+    return import_module(_server_class().__module__.rpartition(".")[0]).Image
+
+
 def build_server():
     """Build an MCP server with all Pawgrab tools."""
     server = _server_class()("pawgrab")
-
-    for tool in _TOOLS:
-        server.tool()(tool)
+    for name in mcp.__all__:
+        server.tool()(getattr(mcp, name))
     return server
