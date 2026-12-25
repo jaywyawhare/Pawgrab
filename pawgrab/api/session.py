@@ -2,6 +2,7 @@ import structlog
 from fastapi import APIRouter
 
 from pawgrab.dependencies import close_browser_session
+from pawgrab.engine import access
 from pawgrab.engine.sessions import create_session, delete_session, get_session, update_session
 from pawgrab.exceptions import ErrorCode, PawgrabError
 from pawgrab.models.common import ErrorResponse
@@ -67,7 +68,8 @@ async def update_session_data(session_id: str, req: UpdateSessionRequest):
 async def delete_session_endpoint(session_id: str):
     """Delete a session and all its stored state."""
     deleted = await delete_session(session_id)
-    await close_browser_session(session_id)
+    if deleted or access.current() is None:
+        await close_browser_session(session_id)
     if not deleted:
         raise PawgrabError.not_found(session_id, "Session")
     return {"success": True, "message": f"Session {session_id} deleted"}

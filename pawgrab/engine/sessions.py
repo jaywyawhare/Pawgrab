@@ -8,6 +8,7 @@ import orjson
 import structlog
 from redis.exceptions import WatchError
 
+from pawgrab.engine import access
 from pawgrab.utils.url_safety import site_of
 
 logger = structlog.get_logger()
@@ -24,6 +25,10 @@ def _key(session_id: str) -> str:
     return f"pawgrab:session:{session_id}"
 
 
+async def _is_mine(redis, key: str) -> bool:
+    return access.current() is None or access.owns(await redis.hget(key, "owner"))
+
+
 async def create_session(*, ttl: int = _SESSION_TTL) -> str:
     """Create a session.
     @return str - its id
@@ -38,6 +43,7 @@ async def create_session(*, ttl: int = _SESSION_TTL) -> str:
         "headers": "{}",
         "created_at": now,
         "last_used": now,
+        "owner": access.owner_id(),
     }
     key = _key(session_id)
     await redis.hset(key, mapping=data)
@@ -51,7 +57,7 @@ async def get_session(session_id: str) -> dict | None:
     redis = await _get_redis()
     key = _key(session_id)
     data = await redis.hgetall(key)
-    if not data:
+    if not data or not access.owns(data.get("owner")):
         return None
     await redis.eval(_UPDATE_SESSION_SCRIPT, 1, key, "last_used", str(int(time.time())))
     own_cookies = orjson.loads(data.get("cookies", "{}"))
@@ -71,8 +77,7 @@ async def get_session(session_id: str) -> dict | None:
 def cookies_for_url(session: dict, url: str) -> dict[str, str]:
     """Session cookies to send to a URL: the caller's own, plus those its site set earlier."""
     site = site_of(urlparse(url).hostname or "")
-    own = session.get("own_cookies", session.get("cookies", {}))
-    return {**own, **session.get("site_cookies", {}).get(site, {})}
+    return {**session["own_cookies"], **session["site_cookies"].get(site, {})}
 
 
 _UPDATE_SESSION_SCRIPT = """
@@ -91,6 +96,8 @@ async def update_session(session_id: str, *, cookies: dict | None = None, local_
     """Update a session atomically; False when it does not exist."""
     redis = await _get_redis()
     key = _key(session_id)
+    if not await _is_mine(redis, key):
+        return False
     updates = {"last_used": str(int(time.time()))}
     if cookies is not None:
         updates["cookies"] = orjson.dumps(cookies).decode()
@@ -107,6 +114,8 @@ async def update_session(session_id: str, *, cookies: dict | None = None, local_
 async def delete_session(session_id: str) -> bool:
     """Delete a session; False when it did not exist."""
     redis = await _get_redis()
+    if not await _is_mine(redis, _key(session_id)):
+        return False
     return bool(await redis.delete(_key(session_id)))
 
 

@@ -8,6 +8,8 @@ from pawgrab.engine import live_session
 from pawgrab.models.scrape import ActionType, PageAction
 from pawgrab.utils.url_safety import SSRFError
 
+pytestmark = pytest.mark.usefixtures("live_sessions")
+
 
 class FakePage:
     def __init__(self, url="https://example.com"):
@@ -41,14 +43,6 @@ class FakePool:
 
     async def release_isolated_page(self, page):
         self.released.append(page)
-
-
-@pytest.fixture(autouse=True)
-def _clear_sessions(monkeypatch):
-    monkeypatch.setattr("pawgrab.engine.robots.is_allowed", AsyncMock(return_value=True))
-    live_session._LIVE.clear()
-    yield
-    live_session._LIVE.clear()
 
 
 async def test_start_keeps_page_alive_and_renders():
@@ -274,3 +268,15 @@ async def test_unresponsive_page_does_not_hold_the_session(monkeypatch):
     with pytest.raises(TimeoutError):
         await live_session.interact_code(sid, [], 30_000, ["markdown"])
     assert live_session._LIVE[sid]["busy"] == 0
+
+
+async def test_live_view_of_a_private_address_is_refused(client):
+    scrape_id, _ = await live_session.start(FakePool(), "https://example.com", 30_000, ["markdown"])
+    with patch("pawgrab.engine.live_session.screenshot", new_callable=AsyncMock, side_effect=SSRFError("private")):
+        assert (await client.get(f"/scrape/{scrape_id}/live.png")).status_code == 400
+
+
+async def test_start_live_refuses_a_page_that_redirects_to_a_private_address(client):
+    with patch("pawgrab.api.interact.try_browser_pool", new_callable=AsyncMock, return_value=FakePool()):
+        with patch("pawgrab.engine.live_session.start", new_callable=AsyncMock, side_effect=SSRFError("private")):
+            assert (await client.post("/scrape/live", json={"url": "https://example.com"})).status_code == 400
